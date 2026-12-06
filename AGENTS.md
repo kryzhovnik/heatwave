@@ -21,7 +21,9 @@ action of the problem with this key once, as its (x) button would; e.g. `heat`),
 `--render-popover PATH` (write the popover's content as a PNG after each sample; for
 evidence while the screen is locked). `scripts/short-heavy.json5` makes the
 heavy-process rule fire after 30 s of `yes > /dev/null`; `scripts/short-heavy-hot.json5`
-also forces the thermal state to serious.
+also forces the thermal state to serious. `scripts/crashloop.sh [SECONDS]`
+is a synthetic crash loop (perl children under one bash) for the crash-loop rule;
+`heatwave-probe --act-on-loop` performs the first crash loop's action once.
 
 Heavy commands (`xcodebuild`, a full `swift test`) go through `bin/heavy check -- …`,
 the machine-wide queue; run them in the background when the queue may wait.

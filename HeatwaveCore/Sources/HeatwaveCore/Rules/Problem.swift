@@ -10,10 +10,11 @@ public enum Level: Int, Comparable, CaseIterable, Codable, Sendable {
 /// Something wrong with the Mac that a rule found, with at most one action.
 public struct Problem: Equatable, Sendable, Identifiable {
     public enum Kind: String, Codable, Sendable {
-        case heat, heavy
+        case heat, heavy, loop
     }
 
-    /// Stable for one episode of the problem: `heat`, `heavy:<pid>:<start>`.
+    /// Stable for one episode of the problem: `heat`, `heavy:<pid>:<start>`,
+    /// `loop:<parent pid>:<parent start>:<executable>`.
     /// The notifier posts once per key and withdraws when the key disappears.
     public var key: String
     public var kind: Kind
@@ -22,7 +23,8 @@ public struct Problem: Equatable, Sendable, Identifiable {
     public var title: String
     /// Notification body, e.g. "Top process: esbuild · 86% CPU".
     public var detail: String
-    /// The process the problem is about (heavy) or the top CPU process (heat).
+    /// The process the problem is about (heavy), the top CPU process (heat), or the
+    /// newest process of a crash loop with the CPU of the whole loop (loop).
     public var culprit: Culprit?
     /// Nil when there is nothing the user can do (the culprit is not their process).
     public var action: Action?
@@ -58,13 +60,31 @@ public struct Problem: Equatable, Sendable, Identifiable {
     public enum Action: Equatable, Sendable {
         /// Kill the process; the executor re-checks pid and start time first.
         case kill(ProcessIdentity, name: String)
+        /// Stop what keeps restarting a crash loop (killing the looping child is
+        /// useless: the respawner starts it again).
+        case stop(Respawner)
 
-        /// Short, for a notification button and a tooltip: "Kill esbuild".
+        /// For a tooltip: "Kill esbuild", "Shut down iPhone 18 Pro".
         public var title: String {
             switch self {
             case let .kill(_, name): "Kill \(name)"
+            case let .stop(.simulator(device)): "Shut down \(device.displayName)"
             }
         }
+
+        /// Short, for a notification button: "Kill esbuild", "Shut Down".
+        public var buttonTitle: String {
+            switch self {
+            case .kill: title
+            case .stop(.simulator): "Shut Down"
+            }
+        }
+    }
+
+    /// A known respawner and how to stop it. v1 knows one: a simulator's
+    /// `launchd_sim`, stopped by `xcrun simctl shutdown <udid>`.
+    public enum Respawner: Equatable, Sendable {
+        case simulator(SimDevice)
     }
 }
 

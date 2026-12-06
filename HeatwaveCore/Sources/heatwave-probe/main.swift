@@ -9,6 +9,10 @@ import HeatwaveCore
 //   heatwave-probe --ps-every-tick       run /bin/ps on every tick (the popover-open mode)
 //   heatwave-probe --seconds N           stop after N seconds
 //   heatwave-probe --record FILE --seconds N   also write every snapshot as JSON
+//   heatwave-probe --act-on-loop         perform the action of the first crash loop that fires, once
+//
+// While a simulator runs, its children are polled every sample.sim_interval_seconds
+// between samples, as in the app.
 //
 // Intervals and thresholds come from the config, reloaded on every tick like the app.
 
@@ -18,6 +22,7 @@ struct Options {
     var recordPath: String?
     var configPath: String?
     var psEveryTick = false
+    var actOnLoop = false
 }
 
 func parseOptions() -> Options {
@@ -31,6 +36,7 @@ func parseOptions() -> Options {
         switch argument {
         case "--once": options.once = true
         case "--ps-every-tick": options.psEveryTick = true
+        case "--act-on-loop": options.actOnLoop = true
         case "--config": options.configPath = value(argument)
         case "--seconds":
             guard let seconds = Double(value(argument)), seconds > 0 else { fail("--seconds needs a positive number") }
@@ -92,6 +98,12 @@ func printSnapshot(_ snapshot: Snapshot, problems: [Problem], selfCost: SelfCost
         processes \(snapshot.processes.count)  \(selfCost.line())
         """)
     if let psError { print("  ps failed: \(psError)") }
+    for device in snapshot.simulators {
+        print("  simulator \(device.displayName) \(device.udid) launchd_sim \(device.launchd.pid)")
+    }
+    if !snapshot.exited.isEmpty {
+        print("  exited between samples: \(snapshot.exited.map { "\($0.name) \($0.pid)" }.joined(separator: ", "))")
+    }
     if problems.isEmpty { print("  problems: none") }
     for problem in problems {
         let action = problem.action.map { "  [\($0.title)]" } ?? ""
@@ -133,13 +145,37 @@ recorded.append(first)
 selfCost = SelfCost()
 if !options.once { printSnapshot(first, problems: firstProblems, selfCost: selfCost, psError: collector.psError) }
 
+var acted = false
+
+/// Performs the first crash loop's action once (`--act-on-loop`).
+@MainActor func act(on problems: [Problem]) {
+    guard options.actOnLoop, !acted,
+          let loop = problems.first(where: { $0.kind == .loop && $0.action != nil }), let action = loop.action else { return }
+    acted = true
+    print("performing: \(action.title)")
+    do {
+        try Actions().perform(action)
+        print("performed: \(action.title)")
+    } catch {
+        print("action failed: \(error)")
+    }
+}
+
 while true {
     next += collector.parameters.intervalSeconds
+    // While a simulator runs, poll its children between samples.
+    while collector.hasSimulators {
+        let poll = MonotonicClock.now() + collector.parameters.simIntervalSeconds
+        guard poll < next - 0.05 else { break }
+        Thread.sleep(forTimeInterval: poll - MonotonicClock.now())
+        collector.pollSimulatorChildren()
+    }
     let wait = next - MonotonicClock.now()
     if wait > 0 { Thread.sleep(forTimeInterval: wait) }
     let (snapshot, problems) = tick()
     recorded.append(snapshot)
     printSnapshot(snapshot, problems: problems, selfCost: selfCost, psError: collector.psError)
+    act(on: problems)
     if options.once { break }
     if let seconds = options.seconds, snapshot.time - start >= seconds { break }
 }

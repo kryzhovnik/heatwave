@@ -13,6 +13,7 @@ public enum Rules {
         var problems: [Problem] = []
         if let heat = heat(latest, ignored: ignored, userID: userID) { problems.append(heat) }
         problems += heavy(history, latest: latest, config: config, ignored: ignored, now: now, userID: userID)
+        problems += crashLoop(history, latest: latest, config: config, ignored: ignored, userID: userID)
         return problems.sorted { ($0.level, $1.key) > ($1.level, $0.key) }
     }
 
@@ -88,6 +89,77 @@ public enum Rules {
             previous = point.time
         }
         return window > 0 ? weighted / window : nil
+    }
+
+    // MARK: - Rule 3: crash loop
+
+    /// Processes with one executable under one parent (pid + start time) that started
+    /// at least `loop.min_pids` times within the last `loop.window_seconds` and
+    /// together used at least `loop.cpu_percent` of one core over the window. Churn
+    /// alone is not a problem: a healthy simulator restarts `SetStoreUpdateService`
+    /// often at low CPU.
+    ///
+    /// "Started" is the start time (wall clock) inside the window, so long-running
+    /// processes seen for the first time are not new. A process's CPU in the window
+    /// is its cumulative CPU at its last reading (it started inside the window);
+    /// `Snapshot.exited` adds the simulator children that lived between two ticks.
+    ///
+    /// The action targets the parent: for a simulator's `launchd_sim`, shut the
+    /// device down; for another parent, kill it if it is the user's own; else none.
+    static func crashLoop(
+        _ history: ProcessHistory, latest: Snapshot, config: Config, ignored: Set<String>, userID: UInt32
+    ) -> [Problem] {
+        let window = config.loop.windowSeconds
+        let windowStart = UInt64(max(0, (latest.date.timeIntervalSince1970 - window) * 1e6))
+
+        struct Key: Hashable {
+            var parent: ProcessIdentity
+            var executable: String
+        }
+        struct Group {
+            var parent: ProcessSample
+            /// Cumulative CPU seconds at the latest reading of each started process.
+            var cpu: [ProcessIdentity: Double] = [:]
+            var newest: ProcessSample
+        }
+        var groups: [Key: Group] = [:]
+        for snapshot in history.snapshots where snapshot.time >= latest.time - window {
+            let parents = Dictionary(snapshot.processes.map { ($0.pid, $0) }) { first, _ in first }
+            for process in snapshot.processes + snapshot.exited
+            where process.startMicros >= windowStart && !ignored.contains(process.name) {
+                guard let parent = parents[process.ppid] else { continue }
+                let key = Key(parent: parent.identity, executable: process.executable)
+                var group = groups[key] ?? Group(parent: parent, newest: process)
+                group.cpu[process.identity] = max(group.cpu[process.identity] ?? 0, process.cpuSeconds ?? 0)
+                if process.startMicros >= group.newest.startMicros { group.newest = process }
+                groups[key] = group
+            }
+        }
+
+        let simulators = Dictionary(latest.simulators.map { ($0.launchd, $0) }) { first, _ in first }
+        var problems: [Problem] = []
+        for (key, group) in groups where group.cpu.count >= config.loop.minPids {
+            let cpu = group.cpu.values.reduce(0, +) / window * 100
+            guard cpu >= config.loop.cpuPercent else { continue }
+            let name = group.newest.name
+            let device = simulators[key.parent]
+            let action: Problem.Action?
+            let detail: String
+            if let device {
+                action = .stop(.simulator(device))
+                detail = "\(device.displayName) simulator · \(percent(cpu)) CPU"
+            } else {
+                action = group.parent.uid == userID ? .kill(key.parent, name: group.parent.name) : nil
+                detail = "Restarted by \(group.parent.name) · \(percent(cpu)) CPU"
+            }
+            problems.append(Problem(
+                key: "loop:\(key.parent.pid):\(key.parent.startMicros):\(key.executable)", kind: .loop,
+                level: .critical, title: "Crash loop: \(name)", detail: detail,
+                culprit: Problem.Culprit(identity: group.newest.identity, name: name, cpuPercent: cpu),
+                action: action
+            ))
+        }
+        return problems
     }
 
     // MARK: - Formatting
