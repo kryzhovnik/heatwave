@@ -50,6 +50,14 @@ actor Sampler {
             // A tick that overran (or a wake from sleep) starts the next one now
             // instead of catching up with a burst.
             next = max(next.advanced(by: .seconds(collector.parameters.intervalSeconds)), clock.now)
+            // While a simulator runs, poll its children between ticks so a daemon
+            // that crashes within a tick is still counted.
+            while collector.hasSimulators, !Task.isCancelled {
+                let poll = clock.now.advanced(by: .seconds(collector.parameters.simIntervalSeconds))
+                guard poll < next.advanced(by: .milliseconds(-50)) else { break }
+                try? await Task.sleep(until: poll, clock: clock)
+                collector.pollSimulatorChildren()
+            }
             try? await Task.sleep(until: next, clock: clock)
         }
     }

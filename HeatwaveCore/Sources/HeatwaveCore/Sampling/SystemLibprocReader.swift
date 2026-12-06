@@ -28,11 +28,32 @@ public final class SystemLibprocReader: LibprocReader {
 
     public func readProcesses() -> [ProcessReading] {
         let processes = Self.allProcesses()
-        let nowTicks = mach_absolute_time()
-        let ownUID = getuid()
         let known = names.withLock { $0 }
         var seen: [ProcessIdentity: Name] = [:]
         seen.reserveCapacity(processes.count)
+        let readings = read(processes, known: known, seen: &seen)
+        names.withLock { $0 = seen }
+        return readings
+    }
+
+    /// From one `KERN_PROC_ALL` list, filtered by parent: one call instead of
+    /// `proc_listchildpids` plus a sysctl per child for the start time. Measured: any
+    /// `sysctl(KERN_PROC…)` can block for 30–75 s while a simulator boots.
+    public func readChildren(of parents: Set<Int32>) -> [ProcessReading] {
+        let processes = Self.allProcesses().filter { parents.contains($0.kp_eproc.e_ppid) }
+        let known = names.withLock { $0 }
+        var seen: [ProcessIdentity: Name] = [:]
+        let readings = read(processes, known: known, seen: &seen)
+        // Added to the cache, not replacing it: the next full read prunes it.
+        names.withLock { $0.merge(seen) { _, new in new } }
+        return readings
+    }
+
+    private func read(
+        _ processes: [kinfo_proc], known: [ProcessIdentity: Name], seen: inout [ProcessIdentity: Name]
+    ) -> [ProcessReading] {
+        let nowTicks = mach_absolute_time()
+        let ownUID = getuid()
         var readings: [ProcessReading] = []
         readings.reserveCapacity(processes.count)
 
@@ -57,8 +78,16 @@ public final class SystemLibprocReader: LibprocReader {
             }
             readings.append(reading)
         }
-        names.withLock { $0 = seen }
         return readings
+    }
+
+    /// The start time of a running process, microseconds since 1970; nil when no
+    /// process has this pid. `Actions` re-checks a target with it.
+    public static func startMicros(pid: Int32) -> UInt64? {
+        allProcesses().first { $0.kp_proc.p_pid == pid }.map {
+            let start = $0.kp_proc.p_un.__p_starttime
+            return UInt64(start.tv_sec) * 1_000_000 + UInt64(start.tv_usec)
+        }
     }
 
     public func arguments(pid: Int32) -> [String]? {
@@ -68,16 +97,6 @@ public final class SystemLibprocReader: LibprocReader {
         var buffer = [UInt8](repeating: 0, count: size)
         guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return nil }
         return Self.parseProcargs2(Array(buffer.prefix(size)))
-    }
-
-    public func childPIDs(of pid: Int32) -> [Int32] {
-        var buffer = [pid_t](repeating: 0, count: 256)
-        while true {
-            let count = proc_listchildpids(pid, &buffer, Int32(buffer.count * MemoryLayout<pid_t>.size))
-            guard count > 0 else { return [] }
-            if Int(count) < buffer.count { return Array(buffer.prefix(Int(count))) }
-            buffer = [pid_t](repeating: 0, count: buffer.count * 2)
-        }
     }
 
     /// `KERN_PROCARGS2` layout: argc (Int32), the executable path, NUL padding, then

@@ -72,13 +72,14 @@ public struct ProcessHistory: Sendable {
     @discardableResult
     public mutating func record(
         _ readings: [ProcessReading], host: HostCPUTicks?, memory: MemoryTotals,
-        thermal: ThermalState, psRan: Bool, time: Double, date: Date
+        thermal: ThermalState, psRan: Bool, time: Double, date: Date,
+        simulators: [SimDevice] = [], exited: [ProcessSample] = []
     ) -> Snapshot {
         let processes = readings.map { reading in
             ProcessSample(
                 pid: reading.pid, ppid: reading.ppid, uid: reading.uid, name: reading.name,
                 path: reading.path, startMicros: reading.startMicros,
-                cpuPercent: cpuPercent(of: reading, at: time),
+                cpuPercent: cpuPercent(of: reading, at: time), cpuSeconds: reading.cpuSeconds,
                 memoryBytes: reading.memoryBytes, cpuSource: reading.cpuSource
             )
         }
@@ -86,7 +87,7 @@ public struct ProcessHistory: Sendable {
             time: time, date: date, processes: processes,
             totalCPUPercent: totalCPUPercent(of: host),
             cpuCount: host?.cpuCount ?? lastHost?.cpuCount ?? 0,
-            memory: memory, thermal: thermal, psRan: psRan
+            memory: memory, thermal: thermal, psRan: psRan, simulators: simulators, exited: exited
         )
 
         // Keep counters only for processes present now; one without CPU this tick

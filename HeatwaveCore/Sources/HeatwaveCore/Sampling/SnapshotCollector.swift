@@ -48,7 +48,17 @@ public struct SnapshotCollector: Sendable {
     private let hostCPU: any HostCPUReader
     private let memory: any MemoryReader
     private let thermal: any ThermalReader
+    private let simulatorReader: any SimulatorReader
     private var lastPsTime: Double?
+
+    /// Booted simulators as of the latest tick.
+    public private(set) var simulators: [SimDevice] = []
+    /// Every `launchd_sim` of the latest tick, with the UDID in its argv (nil when
+    /// the argv has none, e.g. an Xcode Previews device).
+    private var launchds: [ProcessIdentity: String?] = [:]
+    private var deviceNames: [String: String] = [:]
+    /// The latest reading of each simulator child the fast poll saw since the last tick.
+    private var polled: [ProcessIdentity: ProcessReading] = [:]
 
     public init(
         parameters: SamplingParameters = SamplingParameters(),
@@ -56,7 +66,8 @@ public struct SnapshotCollector: Sendable {
         ps: any PsReader = SystemPsReader(),
         hostCPU: any HostCPUReader = SystemHostCPUReader(),
         memory: any MemoryReader = SystemMemoryReader(),
-        thermal: any ThermalReader = SystemThermalReader()
+        thermal: any ThermalReader = SystemThermalReader(),
+        simulators: any SimulatorReader = SystemSimulatorReader()
     ) {
         self.parameters = parameters
         self.history = ProcessHistory(windowSeconds: parameters.windowSeconds)
@@ -65,7 +76,12 @@ public struct SnapshotCollector: Sendable {
         self.hostCPU = hostCPU
         self.memory = memory
         self.thermal = thermal
+        self.simulatorReader = simulators
     }
+
+    /// Whether any `launchd_sim` runs: then `pollSimulatorChildren` runs every
+    /// `simIntervalSeconds` between ticks.
+    public var hasSimulators: Bool { !launchds.isEmpty }
 
     @discardableResult
     public mutating func tick(time: Double = MonotonicClock.now(), date: Date = Date()) -> Snapshot {
@@ -84,10 +100,42 @@ public struct SnapshotCollector: Sendable {
             }
         }
         let psRan = readings.contains { $0.cpuSource == .ps }
+        updateSimulators(readings)
+        let present = Set(readings.map(\.identity))
+        let exited = polled.values.filter { !present.contains($0.identity) }
+            .sorted { $0.startMicros < $1.startMicros }.map(\.exitedSample)
+        polled = [:]
         return history.record(
             readings, host: host, memory: memory.read(), thermal: thermalState,
-            psRan: psRan, time: time, date: date
+            psRan: psRan, time: time, date: date, simulators: simulators, exited: exited
         )
+    }
+
+    /// Reads the children of every `launchd_sim`, so a crashing
+    /// daemon that lives less than a tick is still counted, with its CPU at the last
+    /// reading. The next tick records the ones that exited in `Snapshot.exited`.
+    public mutating func pollSimulatorChildren() {
+        guard !launchds.isEmpty else { return }
+        for reading in libproc.readChildren(of: Set(launchds.keys.map(\.pid))) {
+            polled[reading.identity] = reading
+        }
+    }
+
+    /// Tracks the `launchd_sim` processes; reads the argv of a new one (cached by
+    /// identity) and the device names only when the set changes.
+    private mutating func updateSimulators(_ readings: [ProcessReading]) {
+        let current = Set(readings.lazy.filter { $0.name == "launchd_sim" }.map(\.identity))
+        guard current != Set(launchds.keys) else { return }
+        var next: [ProcessIdentity: String?] = [:]
+        for identity in current {
+            next[identity] = launchds[identity] ?? libproc.arguments(pid: identity.pid).flatMap(SimDevice.udid(inArguments:))
+        }
+        launchds = next
+        let udids = next.values.compactMap { $0 }
+        if udids.contains(where: { deviceNames[$0] == nil }) { deviceNames = simulatorReader.deviceNames() }
+        simulators = next.compactMap { identity, udid in
+            udid.map { SimDevice(udid: $0, name: deviceNames[$0], launchd: identity) }
+        }.sorted { $0.launchd.pid < $1.launchd.pid }
     }
 
     private func shouldRunPs(thermal: ThermalState, time: Double) -> Bool {

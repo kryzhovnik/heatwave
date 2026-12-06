@@ -207,7 +207,7 @@ private struct FakeLibproc: LibprocReader {
     var readings: [ProcessReading]
     func readProcesses() -> [ProcessReading] { readings }
     func arguments(pid: Int32) -> [String]? { nil }
-    func childPIDs(of pid: Int32) -> [Int32] { [] }
+    func readChildren(of parents: Set<Int32>) -> [ProcessReading] { readings.filter { parents.contains($0.ppid) } }
 }
 
 private final class FakePs: PsReader, @unchecked Sendable {
