@@ -1,0 +1,96 @@
+import Foundation
+import Testing
+@testable import HeatwaveCore
+
+@Suite struct ConfigTests {
+    @Test func emptyObjectGivesDefaults() throws {
+        #expect(try Config.parse("{}") == .default)
+    }
+
+    @Test func partialFileOverridesOnlyItsKeys() throws {
+        let config = try Config.parse("""
+        { heavy: { minutes: 0.5 }, ignore_processes: ["ffmpeg"] }
+        """)
+        var expected = Config.default
+        expected.heavy.minutes = 0.5
+        expected.ignoreProcesses = ["ffmpeg"]
+        #expect(config == expected)
+    }
+
+    @Test func unknownKeysAreIgnored() throws {
+        let config = try Config.parse("""
+        { colour: "red", heavy: { cpu_percent: 90, flavour: 1 } }
+        """)
+        #expect(config.heavy.cpuPercent == 90)
+        #expect(config.heavy.minutes == Config.default.heavy.minutes)
+    }
+
+    @Test func commentsAndJSON5SyntaxAreAccepted() throws {
+        let config = try Config.parse("""
+        // line comment
+        {
+          /* block comment */
+          loop: { min_pids: 6, }, // trailing comma, unquoted keys
+          'debug': { force_thermal_state: 'serious' },
+        }
+        """)
+        #expect(config.loop.minPids == 6)
+        #expect(config.debug.forceThermalState == .serious)
+    }
+
+    @Test func defaultFileTextParsesToDefaults() throws {
+        #expect(try Config.parse(Config.defaultFileText) == .default)
+    }
+
+    @Test func defaultFileTextNamesEveryKey() {
+        let keys = [
+            "sample:", "interval_seconds:", "sim_interval_seconds:",
+            "heavy:", "cpu_percent:", "minutes:",
+            "loop:", "min_pids:", "window_seconds:",
+            "ps_fallback:", "unexplained_percent:",
+            "ignore_processes:",
+            "debug:", "force_thermal_state:",
+        ]
+        for key in keys {
+            #expect(Config.defaultFileText.contains(key), "missing \(key)")
+        }
+    }
+
+    @Test func invalidJSON5IsAnError() {
+        #expect(throws: ConfigError.self) { try Config.parse("{ heavy: ") }
+    }
+
+    @Test func wrongTypeNamesTheKey() {
+        let error = #expect(throws: ConfigError.self) {
+            try Config.parse(#"{ loop: { min_pids: "four" } }"#)
+        }
+        #expect(error?.description == "loop.min_pids: expected a number")
+    }
+
+    @Test func unknownThermalStateIsAnError() {
+        let error = #expect(throws: ConfigError.self) {
+            try Config.parse(#"{ debug: { force_thermal_state: "hot" } }"#)
+        }
+        #expect(error?.description.hasPrefix("debug.force_thermal_state: must be one of nominal, fair, serious, critical") == true)
+    }
+
+    @Test func validationCollectsEveryProblem() {
+        let error = #expect(throws: ConfigError.self) {
+            try Config.parse("""
+            { sample: { interval_seconds: 0 }, heavy: { cpu_percent: 120 }, loop: { min_pids: 1 } }
+            """)
+        }
+        #expect(error?.problems == [
+            "sample.interval_seconds must be greater than 0, got 0",
+            "heavy.cpu_percent must be between 0 and 100, got 120",
+            "loop.min_pids must be at least 2, got 1",
+        ])
+    }
+
+    @Test func validationRejectsNaN() {
+        var config = Config.default
+        config.loop.cpuPercent = .nan
+        config.heavy.minutes = .nan
+        #expect(throws: ConfigError.self) { try config.validate() }
+    }
+}
