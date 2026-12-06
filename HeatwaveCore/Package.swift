@@ -11,6 +11,9 @@ let package = Package(
     targets: [
         .target(name: "HeatwaveCore"),
         .executableTarget(name: "heatwave-probe", dependencies: ["HeatwaveCore"]),
-        .testTarget(name: "HeatwaveCoreTests", dependencies: ["HeatwaveCore"]),
+        .testTarget(
+            name: "HeatwaveCoreTests", dependencies: ["HeatwaveCore"],
+            resources: [.copy("Fixtures")]
+        ),
     ]
 )
