@@ -4,7 +4,7 @@ import Foundation
 ///
 /// - `--config PATH`: read the config from PATH instead of `~/.config/heatwave/config.json5`.
 /// - `--open-popover`: open the popover at launch (for screenshots).
-/// - `--demo-icon`: reserved for the icon spike.
+/// - `--demo-icon`: cycle the menu bar icon normal → warning → critical every 3 s.
 struct LaunchOptions: Equatable, Sendable {
     var configPath: String?
     var openPopover = false

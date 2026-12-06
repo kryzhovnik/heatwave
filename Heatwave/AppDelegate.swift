@@ -11,5 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if options.openPopover {
             controller.showPopoverWhenPlaced()
         }
+        if options.demoIcon {
+            controller.startIconDemo()
+        }
     }
 }

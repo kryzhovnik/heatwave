@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import SwiftUI
 
 /// Owns the menu bar item and its popover.
@@ -6,6 +7,9 @@ import SwiftUI
 final class StatusItemController: NSObject {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let popover = NSPopover()
+    private let log = Logger(subsystem: "io.samsonov.Heatwave", category: "StatusItem")
+    private var level: Level = .normal
+    private var appearanceObservation: NSKeyValueObservation?
 
     override init() {
         super.init()
@@ -15,11 +19,38 @@ final class StatusItemController: NSObject {
         popover.contentViewController = hosting
 
         if let button = statusItem.button {
-            let image = NSImage(systemSymbolName: "flame", accessibilityDescription: "Heatwave")
-            image?.isTemplate = true
-            button.image = image
             button.target = self
             button.action = #selector(togglePopover(_:))
+            // The menu bar's appearance follows the wallpaper and can change at any
+            // time; the colored glyph picks its palette variant from it.
+            appearanceObservation = button.observe(\.effectiveAppearance) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.render(level: self?.level ?? .normal) }
+            }
+        }
+        render(level: .normal)
+    }
+
+    /// Shows the level on the menu bar item: the template glyph when normal, the
+    /// glyph in the level's color otherwise. Never any text.
+    func render(level: Level) {
+        self.level = level
+        guard let button = statusItem.button else { return }
+        let dark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        button.image = HeatwaveGlyph.image(color: HeatwaveGlyph.color(for: level, dark: dark))
+        button.title = ""
+        log.info("render level=\(String(describing: level), privacy: .public) dark=\(dark, privacy: .public)")
+    }
+
+    /// Debug for ticket 02: cycles normal → warning → critical every 3 s.
+    func startIconDemo() {
+        Task { [weak self] in
+            var index = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                index += 1
+                guard let self else { return }
+                self.render(level: Level.allCases[index % Level.allCases.count])
+            }
         }
     }
 
