@@ -330,3 +330,21 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
         #expect(try JSONDecoder().decode(Snapshot.self, from: data) == snapshot)
     }
 }
+
+@Suite struct ExecRenameTests {
+    @Test func nameFollowsExec() throws {
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+        shell.arguments = ["-c", "sleep 1; exec /bin/sleep 5"]
+        try shell.run()
+        defer { shell.terminate() }
+        let reader = SystemLibprocReader()
+        let before = try #require(reader.readProcesses().first { $0.pid == shell.processIdentifier })
+        #expect(before.name == "sh" || before.name == "bash")
+        Thread.sleep(forTimeInterval: 1.5)
+        let after = try #require(reader.readProcesses().first { $0.pid == shell.processIdentifier })
+        #expect(after.identity == before.identity)
+        #expect(after.name == "sleep")
+        #expect(after.path == "/bin/sleep")
+    }
+}

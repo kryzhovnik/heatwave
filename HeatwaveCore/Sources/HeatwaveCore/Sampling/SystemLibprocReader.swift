@@ -17,6 +17,9 @@ public final class SystemLibprocReader: LibprocReader {
     private struct Name: Sendable {
         var name: String
         var path: String?
+        /// The 16-char `comm` the entry was read with: `exec` keeps pid and start
+        /// time but changes `comm`, so a changed `comm` means the path is stale.
+        var comm: String
     }
 
     public init(timebase: MachTimebase = .current) {
@@ -40,7 +43,10 @@ public final class SystemLibprocReader: LibprocReader {
             let identity = ProcessIdentity(
                 pid: pid, startMicros: UInt64(start.tv_sec) * 1_000_000 + UInt64(start.tv_usec)
             )
-            let name = known[identity] ?? Self.name(pid: pid, comm: info.kp_proc.p_comm)
+            let comm = withUnsafeBytes(of: info.kp_proc.p_comm) { raw in
+                String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            let name = known[identity].flatMap { $0.comm == comm ? $0 : nil } ?? Self.name(pid: pid, comm: comm)
             seen[identity] = name
             var reading = ProcessReading(
                 pid: pid, ppid: info.kp_eproc.e_ppid, uid: info.kp_eproc.e_ucred.cr_uid,
@@ -125,14 +131,13 @@ public final class SystemLibprocReader: LibprocReader {
 
     /// The `proc_pidpath` basename (`comm` is cut at 16 characters); `comm` when the
     /// path is unreadable.
-    private static func name(pid: pid_t, comm: some Any) -> Name {
+    private static func name(pid: pid_t, comm: String) -> Name {
         var buffer = [CChar](repeating: 0, count: Int(4 * MAXPATHLEN))
         let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
         if length > 0 {
             let path = String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
-            return Name(name: path.split(separator: "/").last.map(String.init) ?? path, path: path)
+            return Name(name: path.split(separator: "/").last.map(String.init) ?? path, path: path, comm: comm)
         }
-        let short = withUnsafeBytes(of: comm) { raw in String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self) }
-        return Name(name: short, path: nil)
+        return Name(name: comm, path: nil, comm: comm)
     }
 }
