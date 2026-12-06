@@ -111,6 +111,12 @@ private func evaluate(_ snapshots: [Snapshot], _ config: Config = .default) -> [
         #expect(posts.count == 1)
     }
 
+    @Test func loopEndsWhenItsParentIsGone() {
+        // The simulator was shut down: launchd_sim and its children are gone.
+        let snapshots = loop(through: 60, cpuPerLife: 3) + [snapshot(62, [], simulators: [])]
+        #expect(evaluate(snapshots).isEmpty)
+    }
+
     @Test func ownUnknownParentIsKilled() throws {
         let bash = ProcessSample(pid: 300, ppid: 1, uid: me, name: "bash", path: "/bin/bash", startMicros: micros(-10))
         let loop = try #require(evaluate(loop(through: 60, cpuPerLife: 3, parent: bash, simulators: [], name: "perl")).first)

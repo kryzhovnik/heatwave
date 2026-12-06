@@ -137,8 +137,11 @@ public enum Rules {
         }
 
         let simulators = Dictionary(latest.simulators.map { ($0.launchd, $0) }) { first, _ in first }
+        // A loop ends with its parent (a simulator shut down): no problem lingers
+        // for the rest of the window with an action on a process that is gone.
+        let alive = Set(latest.processes.map(\.identity))
         var problems: [Problem] = []
-        for (key, group) in groups where group.cpu.count >= config.loop.minPids {
+        for (key, group) in groups where group.cpu.count >= config.loop.minPids && alive.contains(key.parent) {
             let cpu = group.cpu.values.reduce(0, +) / window * 100
             guard cpu >= config.loop.cpuPercent else { continue }
             let name = group.newest.name
