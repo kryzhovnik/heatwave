@@ -4,8 +4,8 @@ import HeatwaveCore
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let options = LaunchOptions.current
-    /// Whoever owns the sampling tick calls `reloadIfChanged()` on each tick.
-    private var configStore = ConfigStore(path: LaunchOptions.current.configPath)
+    private let model = AppModel()
+    private var sampler: Sampler?
     private var statusItemController: StatusItemController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -16,6 +16,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if options.demoIcon {
             controller.startIconDemo()
+        } else {
+            controller.follow(model)
         }
+
+        let sampler = Sampler(configPath: options.configPath) { [model] state in model.update(state) }
+        self.sampler = sampler
+        Task { await sampler.start() }
     }
 }

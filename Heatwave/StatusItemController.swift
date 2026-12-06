@@ -1,4 +1,5 @@
 import AppKit
+import HeatwaveCore
 import OSLog
 import SwiftUI
 
@@ -28,6 +29,16 @@ final class StatusItemController: NSObject {
             }
         }
         render(level: .normal)
+    }
+
+    /// Renders the level of the model's worst problem whenever it changes.
+    func follow(_ model: AppModel) {
+        Task { [weak self] in
+            for await level in Observations({ model.level }) {
+                guard let self else { return }
+                if level != self.level { self.render(level: level) }
+            }
+        }
     }
 
     /// Shows the level on the menu bar item: the template glyph when normal, the

@@ -1,9 +1,5 @@
 import AppKit
-
-/// Severity shown by the menu bar item.
-enum Level: CaseIterable, Sendable {
-    case normal, warning, critical
-}
+import HeatwaveCore
 
 /// The Heatwave glyph (three heat-haze waves) drawn in code.
 ///
