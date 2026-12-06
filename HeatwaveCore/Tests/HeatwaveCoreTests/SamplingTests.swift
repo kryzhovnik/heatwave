@@ -1,0 +1,350 @@
+import Foundation
+import Testing
+@testable import HeatwaveCore
+
+private func reading(
+    pid: Int32 = 100, ppid: Int32 = 1, start: UInt64 = 1_000, cpu: UInt64?, lifetime: UInt64? = nil,
+    source: CPUSource? = .rusage
+) -> ProcessReading {
+    ProcessReading(
+        pid: pid, ppid: ppid, uid: 501, name: "p\(pid)", startMicros: start,
+        cpuNanos: cpu, lifetimeNanos: lifetime, cpuSource: cpu == nil ? nil : source
+    )
+}
+
+private let memory = MemoryTotals(usedBytes: 1, totalBytes: 2)
+
+private extension ProcessHistory {
+    @discardableResult
+    mutating func record(_ readings: [ProcessReading], at time: Double, host: HostCPUTicks? = nil) -> Snapshot {
+        record(readings, host: host, memory: memory, thermal: .nominal, psRan: false, time: time, date: Date())
+    }
+}
+
+@Suite struct MachTimebaseTests {
+    @Test func appleSiliconTicksToNanoseconds() {
+        let timebase = MachTimebase(numer: 125, denom: 3)
+        #expect(timebase.nanoseconds(24_000_000) == 1_000_000_000)
+        #expect(timebase.nanoseconds(3) == 125)
+    }
+
+    @Test func largeTickCountsDoNotOverflow() {
+        let timebase = MachTimebase(numer: 125, denom: 3)
+        // ticks * 125 overflows 64 bits; the result still fits.
+        let ticks: UInt64 = 1 << 58
+        #expect(timebase.nanoseconds(ticks) == 12_009_599_006_321_322_666)
+    }
+
+    @Test func identityTimebase() {
+        #expect(MachTimebase(numer: 1, denom: 1).nanoseconds(42) == 42)
+    }
+}
+
+@Suite struct ProcessHistoryTests {
+    @Test func cpuIsTheDeltaOverWallTime() {
+        var history = ProcessHistory(windowSeconds: 300)
+        history.record([reading(cpu: 10_000_000_000, lifetime: 100_000_000_000)], at: 10)
+        // 1.6 s of CPU in 2 s of wall time: 80% of one core.
+        let snapshot = history.record([reading(cpu: 11_600_000_000, lifetime: 102_000_000_000)], at: 12)
+        #expect(abs(snapshot.processes[0].cpuPercent! - 80) < 1e-9)
+    }
+
+    @Test func multiThreadedProcessGoesAboveOneCore() {
+        var history = ProcessHistory(windowSeconds: 300)
+        history.record([reading(cpu: 0, lifetime: 1)], at: 0)
+        let snapshot = history.record([reading(cpu: 6_000_000_000, lifetime: 2)], at: 2)
+        #expect(abs(snapshot.processes[0].cpuPercent! - 300) < 1e-9)
+    }
+
+    @Test func firstSeenIsCreditedOverItsLifetime() {
+        var history = ProcessHistory(windowSeconds: 300)
+        // 30 s of CPU over a 60 s life: 50%.
+        let snapshot = history.record([reading(cpu: 30_000_000_000, lifetime: 60_000_000_000)], at: 5)
+        #expect(abs(snapshot.processes[0].cpuPercent! - 50) < 1e-9)
+    }
+
+    @Test func firstSeenWithoutLifetimeHasNoCPU() {
+        var history = ProcessHistory(windowSeconds: 300)
+        let snapshot = history.record([reading(cpu: 30_000_000_000, lifetime: nil)], at: 5)
+        #expect(snapshot.processes[0].cpuPercent == nil)
+    }
+
+    @Test func reusedPIDIsANewProcess() {
+        var history = ProcessHistory(windowSeconds: 300)
+        history.record([reading(pid: 7, start: 1_000, cpu: 500_000_000_000, lifetime: 1_000_000_000_000)], at: 0)
+        // Same pid, later start: the old counter must not be subtracted.
+        let snapshot = history.record(
+            [reading(pid: 7, start: 9_000_000, cpu: 1_000_000_000, lifetime: 4_000_000_000)], at: 2
+        )
+        #expect(abs(snapshot.processes[0].cpuPercent! - 25) < 1e-9)
+    }
+
+    @Test func counterGoingBackwardsFallsBackToLifetime() {
+        var history = ProcessHistory(windowSeconds: 300)
+        history.record([reading(cpu: 5_000_000_000, lifetime: 10_000_000_000)], at: 0)
+        let snapshot = history.record([reading(cpu: 1_000_000_000, lifetime: 10_000_000_000)], at: 2)
+        #expect(abs(snapshot.processes[0].cpuPercent! - 10) < 1e-9)
+    }
+
+    @Test func processBackAfterAGapGetsLifetimeCreditAgain() {
+        var history = ProcessHistory(windowSeconds: 300)
+        history.record([reading(cpu: 1_000_000_000, lifetime: 10_000_000_000)], at: 0)
+        history.record([reading(cpu: nil)], at: 2)  // ps did not run: no CPU this tick
+        let snapshot = history.record([reading(cpu: 9_000_000_000, lifetime: 18_000_000_000)], at: 4)
+        #expect(abs(snapshot.processes[0].cpuPercent! - 50) < 1e-9)
+    }
+
+    @Test func unreadableProcessHasNoCPU() {
+        var history = ProcessHistory(windowSeconds: 300)
+        let snapshot = history.record([reading(cpu: nil)], at: 0)
+        #expect(snapshot.processes[0].cpuPercent == nil)
+    }
+
+    @Test func totalCPUFromHostTicks() {
+        var history = ProcessHistory(windowSeconds: 300)
+        let first = history.record([], at: 0, host: HostCPUTicks(busy: 100, total: 1_000, cpuCount: 8))
+        #expect(first.totalCPUPercent == nil)
+        #expect(first.cpuCount == 8)
+        // A quarter of all ticks busy on 8 cores: 200% of one core.
+        let second = history.record([], at: 2, host: HostCPUTicks(busy: 350, total: 2_000, cpuCount: 8))
+        #expect(abs(second.totalCPUPercent! - 200) < 1e-9)
+    }
+
+    @Test func keepsOnlyTheWindow() {
+        var history = ProcessHistory(windowSeconds: 10)
+        for time in stride(from: 0.0, through: 30, by: 2) { history.record([], at: time) }
+        #expect(history.snapshots.first!.time == 20)
+        #expect(history.snapshots.last!.time == 30)
+        #expect(history.snapshots.count == 6)
+    }
+}
+
+@Suite struct PsReaderTests {
+    // Captured from /bin/ps -axo pid=,ppid=,rss=,time=,comm= on the owner's Mac.
+    static let output = """
+            1     0   9104 166:03.36 /sbin/launchd
+          355     1  13072  75:16.54 /usr/libexec/logd
+          511     1   4448   5:42.76 Core Audio Driver (MSTeamsAudioDevice.driver)
+          900   355    100   0:00.07 /Applications/Some App.app/Contents/MacOS/Some App
+        garbage line
+        """
+
+    @Test func parsesRowsWithSpacesInTheCommand() {
+        let rows = SystemPsReader.parse(Self.output)
+        #expect(rows.count == 4)
+        #expect(rows[0] == PsRow(pid: 1, ppid: 0, rssBytes: 9104 * 1024, cpuNanos: 9_963_360_000_000, command: "/sbin/launchd"))
+        #expect(rows[2].command == "Core Audio Driver (MSTeamsAudioDevice.driver)")
+        #expect(rows[3].command == "/Applications/Some App.app/Contents/MacOS/Some App")
+        #expect(rows[3].cpuNanos == 70_000_000)
+    }
+
+    @Test func parsesTimeWithHoursAndDays() {
+        #expect(SystemPsReader.parseTime("1:02:03.50") == 3_723_500_000_000)
+        #expect(SystemPsReader.parseTime("2-00:00:01.00") == 172_801_000_000_000)
+        #expect(SystemPsReader.parseTime("x:00") == nil)
+    }
+}
+
+@Suite struct ProcargsTests {
+    @Test func parsesArgumentsAfterTheExecutablePath() {
+        var bytes: [UInt8] = []
+        withUnsafeBytes(of: Int32(2)) { bytes += $0 }
+        bytes += Array("/usr/bin/launchd_sim".utf8) + [0, 0, 0, 0]
+        bytes += Array("launchd_sim".utf8) + [0]
+        bytes += Array("/Users/x/Library/Developer/CoreSimulator/Devices/ABC/data/var/run/launchd_bootstrap.plist".utf8) + [0]
+        bytes += Array("HOME=/x".utf8) + [0]
+        let arguments = SystemLibprocReader.parseProcargs2(bytes)
+        #expect(arguments?.count == 2)
+        #expect(arguments?[1].contains("CoreSimulator/Devices/ABC/") == true)
+    }
+
+    @Test func readsOwnArguments() {
+        let arguments = SystemLibprocReader().arguments(pid: getpid())
+        #expect(arguments?.isEmpty == false)
+    }
+}
+
+// MARK: - Collector with fake readers
+
+private struct FakeLibproc: LibprocReader {
+    var readings: [ProcessReading]
+    func readProcesses() -> [ProcessReading] { readings }
+    func arguments(pid: Int32) -> [String]? { nil }
+    func childPIDs(of pid: Int32) -> [Int32] { [] }
+}
+
+private final class FakePs: PsReader, @unchecked Sendable {
+    var rows: [PsRow] = []
+    var calls = 0
+    func read() throws -> [PsRow] {
+        calls += 1
+        return rows
+    }
+}
+
+private final class FakeHost: HostCPUReader, @unchecked Sendable {
+    var ticks = HostCPUTicks(busy: 0, total: 0, cpuCount: 8)
+    func read() -> HostCPUTicks? { ticks }
+}
+
+private struct FakeMemory: MemoryReader {
+    func read() -> MemoryTotals { memory }
+}
+
+private final class FakeThermal: ThermalReader, @unchecked Sendable {
+    var state = ThermalState.nominal
+    func read() -> ThermalState { state }
+}
+
+@Suite struct SnapshotCollectorTests {
+    fileprivate let ps = FakePs()
+    fileprivate let host = FakeHost()
+    fileprivate let thermal = FakeThermal()
+    // One own process idle, one root process (no rusage).
+    let readings = [
+        reading(pid: 10, start: 5, cpu: 0, lifetime: 1_000_000_000),
+        reading(pid: 20, start: 6, cpu: nil),
+    ]
+
+    func collector(_ parameters: SamplingParameters = SamplingParameters()) -> SnapshotCollector {
+        SnapshotCollector(
+            parameters: parameters, libproc: FakeLibproc(readings: readings), ps: ps,
+            hostCPU: host, memory: FakeMemory(), thermal: thermal
+        )
+    }
+
+    /// Advance host ticks so that all cores together use `percent` of one core over the tick.
+    func load(_ percent: Double) {
+        let total: UInt64 = 8_000
+        host.ticks = HostCPUTicks(
+            busy: host.ticks.busy + UInt64(percent / 800 * Double(total)),
+            total: host.ticks.total + total, cpuCount: 8
+        )
+    }
+
+    @Test func psDoesNotRunWhenOwnProcessesExplainTheLoad() {
+        var collector = collector()
+        collector.tick(time: 0, date: Date())
+        load(40)
+        let snapshot = collector.tick(time: 2, date: Date())
+        #expect(ps.calls == 0)
+        #expect(!snapshot.psRan)
+        #expect(snapshot.processes[1].cpuPercent == nil)
+    }
+
+    @Test func psRunsWhenLoadIsUnexplainedAndFillsRootCPU() {
+        ps.rows = [PsRow(pid: 20, ppid: 1, rssBytes: 4096, cpuNanos: 2_000_000_000, command: "/usr/sbin/rootd")]
+        var collector = collector()
+        collector.tick(time: 0, date: Date())
+        load(200)
+        let snapshot = collector.tick(time: 2, date: Date(timeIntervalSince1970: 10))
+        #expect(ps.calls == 1)
+        #expect(snapshot.psRan)
+        let root = snapshot.processes[1]
+        #expect(root.cpuSource == .ps)
+        #expect(root.memoryBytes == 4096)
+        // First seen through ps: 2 s of CPU over a life of 10 s - 6 µs.
+        #expect(abs(root.cpuPercent! - 20) < 0.01)
+    }
+
+    @Test func psDoesNotRunOnTheFirstTick() {
+        var collector = collector()
+        collector.tick(time: 0, date: Date())
+        #expect(ps.calls == 0)
+    }
+
+    @Test func psRunsWhenThermalIsSerious() {
+        thermal.state = .serious
+        var collector = collector()
+        collector.tick(time: 0, date: Date())
+        #expect(ps.calls == 1)
+    }
+
+    @Test func psKeepsRunningForTheHoldTime() {
+        var parameters = SamplingParameters()
+        parameters.psHoldSeconds = 4
+        var collector = collector(parameters)
+        collector.tick(time: 0, date: Date())
+        load(200)
+        collector.tick(time: 2, date: Date())
+        for time in [4.0, 6, 8, 10] {
+            load(0)
+            collector.tick(time: time, date: Date())
+        }
+        // Triggered at 2, held through 6.
+        #expect(ps.calls == 3)
+    }
+
+    @Test func psEveryTick() {
+        var parameters = SamplingParameters()
+        parameters.psEveryTick = true
+        var collector = collector(parameters)
+        collector.tick(time: 0, date: Date())
+        collector.tick(time: 2, date: Date())
+        #expect(ps.calls == 2)
+    }
+
+    @Test func psRowWithADifferentParentIsNotMerged() {
+        var merged = readings
+        SnapshotCollector.merge(
+            [PsRow(pid: 20, ppid: 99, rssBytes: 1, cpuNanos: 1, command: "other")],
+            into: &merged, wallMicros: 100
+        )
+        #expect(merged[1].cpuNanos == nil)
+    }
+}
+
+@Suite struct SystemReadersTests {
+    @Test func libprocSeesAllProcessesAndOwnCPU() throws {
+        let readings = SystemLibprocReader().readProcesses()
+        #expect(readings.count > 50)
+        let me = try #require(readings.first { $0.pid == getpid() })
+        #expect(me.cpuSource == .rusage)
+        #expect(me.cpuNanos != nil)
+        #expect(me.startMicros > 0)
+        let launchd = try #require(readings.first { $0.pid == 1 })
+        #expect(launchd.name == "launchd")
+        #expect(launchd.cpuNanos == nil)  // root: rusage is EPERM
+        #expect(launchd.startMicros > 0)
+    }
+
+    @Test func hostCPUReadsEveryCore() throws {
+        let ticks = try #require(SystemHostCPUReader().read())
+        #expect(ticks.cpuCount == ProcessInfo.processInfo.processorCount)
+        #expect(ticks.total > ticks.busy)
+    }
+
+    @Test func memoryUsedIsBelowInstalled() {
+        let totals = SystemMemoryReader().read()
+        #expect(totals.usedBytes > 0)
+        #expect(totals.usedBytes < totals.totalBytes)
+    }
+
+    @Test func snapshotRoundTripsThroughJSON() throws {
+        let snapshot = Snapshot(
+            time: 1, date: Date(timeIntervalSince1970: 0),
+            processes: [ProcessSample(pid: 1, ppid: 0, uid: 0, name: "launchd", startMicros: 1, cpuPercent: 0.5)],
+            totalCPUPercent: 10, cpuCount: 8, memory: memory, thermal: .fair, psRan: true
+        )
+        let data = try JSONEncoder().encode(snapshot)
+        #expect(try JSONDecoder().decode(Snapshot.self, from: data) == snapshot)
+    }
+}
+
+@Suite struct ExecRenameTests {
+    @Test func nameFollowsExec() throws {
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+        shell.arguments = ["-c", "sleep 1; exec /bin/sleep 5"]
+        try shell.run()
+        defer { shell.terminate() }
+        let reader = SystemLibprocReader()
+        let before = try #require(reader.readProcesses().first { $0.pid == shell.processIdentifier })
+        #expect(before.name == "sh" || before.name == "bash")
+        Thread.sleep(forTimeInterval: 1.5)
+        let after = try #require(reader.readProcesses().first { $0.pid == shell.processIdentifier })
+        #expect(after.identity == before.identity)
+        #expect(after.name == "sleep")
+        #expect(after.path == "/bin/sleep")
+    }
+}

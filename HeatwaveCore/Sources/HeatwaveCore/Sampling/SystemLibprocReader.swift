@@ -1,0 +1,143 @@
+import Darwin
+import Synchronization
+
+/// Reads processes through `sysctl` and libproc.
+///
+/// - One `sysctl(KERN_PROC_ALL)` lists every process with pid, ppid, uid, comm and
+///   start time, root ones included (0.06 ms for 650 processes; `proc_listallpids`
+///   plus a `sysctl` per pid costs 4 ms, and `PROC_PIDT_SHORTBSDINFO` has no start time).
+/// - `proc_pid_rusage(RUSAGE_INFO_V4)` gives CPU time and footprint, but only for
+///   the user's own processes (EPERM for root and other users), so it is called
+///   only for processes with our uid.
+/// - `proc_pidpath` gives the path and the name; read once per process and cached.
+public final class SystemLibprocReader: LibprocReader {
+    private let timebase: MachTimebase
+    private let names = Mutex<[ProcessIdentity: Name]>([:])
+
+    private struct Name: Sendable {
+        var name: String
+        var path: String?
+        /// The 16-char `comm` the entry was read with: `exec` keeps pid and start
+        /// time but changes `comm`, so a changed `comm` means the path is stale.
+        var comm: String
+    }
+
+    public init(timebase: MachTimebase = .current) {
+        self.timebase = timebase
+    }
+
+    public func readProcesses() -> [ProcessReading] {
+        let processes = Self.allProcesses()
+        let nowTicks = mach_absolute_time()
+        let ownUID = getuid()
+        let known = names.withLock { $0 }
+        var seen: [ProcessIdentity: Name] = [:]
+        seen.reserveCapacity(processes.count)
+        var readings: [ProcessReading] = []
+        readings.reserveCapacity(processes.count)
+
+        for info in processes {
+            let pid = info.kp_proc.p_pid
+            guard pid > 0 else { continue }
+            let start = info.kp_proc.p_un.__p_starttime
+            let identity = ProcessIdentity(
+                pid: pid, startMicros: UInt64(start.tv_sec) * 1_000_000 + UInt64(start.tv_usec)
+            )
+            let comm = withUnsafeBytes(of: info.kp_proc.p_comm) { raw in
+                String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            let name = known[identity].flatMap { $0.comm == comm ? $0 : nil } ?? Self.name(pid: pid, comm: comm)
+            seen[identity] = name
+            var reading = ProcessReading(
+                pid: pid, ppid: info.kp_eproc.e_ppid, uid: info.kp_eproc.e_ucred.cr_uid,
+                name: name.name, path: name.path, startMicros: identity.startMicros
+            )
+            if reading.uid == ownUID, !readUsage(into: &reading, nowTicks: nowTicks), errno == ESRCH {
+                continue  // exited during the scan
+            }
+            readings.append(reading)
+        }
+        names.withLock { $0 = seen }
+        return readings
+    }
+
+    public func arguments(pid: Int32) -> [String]? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return nil }
+        return Self.parseProcargs2(Array(buffer.prefix(size)))
+    }
+
+    public func childPIDs(of pid: Int32) -> [Int32] {
+        var buffer = [pid_t](repeating: 0, count: 256)
+        while true {
+            let count = proc_listchildpids(pid, &buffer, Int32(buffer.count * MemoryLayout<pid_t>.size))
+            guard count > 0 else { return [] }
+            if Int(count) < buffer.count { return Array(buffer.prefix(Int(count))) }
+            buffer = [pid_t](repeating: 0, count: buffer.count * 2)
+        }
+    }
+
+    /// `KERN_PROCARGS2` layout: argc (Int32), the executable path, NUL padding, then
+    /// argc NUL-terminated arguments, then the environment.
+    static func parseProcargs2(_ bytes: [UInt8]) -> [String]? {
+        guard bytes.count >= 4 else { return nil }
+        let argc = bytes.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) }
+        var index = 4
+        while index < bytes.count, bytes[index] != 0 { index += 1 }  // executable path
+        while index < bytes.count, bytes[index] == 0 { index += 1 }  // padding
+        var arguments: [String] = []
+        while arguments.count < Int(argc), index < bytes.count {
+            let start = index
+            while index < bytes.count, bytes[index] != 0 { index += 1 }
+            arguments.append(String(decoding: bytes[start..<index], as: UTF8.self))
+            index += 1
+        }
+        return arguments
+    }
+
+    private func readUsage(into reading: inout ProcessReading, nowTicks: UInt64) -> Bool {
+        var usage = rusage_info_v4()
+        let result = withUnsafeMutablePointer(to: &usage) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(reading.pid, RUSAGE_INFO_V4, $0)
+            }
+        }
+        guard result == 0 else { return false }
+        reading.cpuNanos = timebase.nanoseconds(usage.ri_user_time &+ usage.ri_system_time)
+        reading.memoryBytes = usage.ri_phys_footprint
+        reading.cpuSource = .rusage
+        if nowTicks > usage.ri_proc_start_abstime {
+            reading.lifetimeNanos = timebase.nanoseconds(nowTicks - usage.ri_proc_start_abstime)
+        }
+        return true
+    }
+
+    private static func allProcesses() -> [kinfo_proc] {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
+        let stride = MemoryLayout<kinfo_proc>.stride
+        for _ in 0..<3 {
+            var size = 0
+            guard sysctl(&mib, 3, nil, &size, nil, 0) == 0 else { return [] }
+            var buffer = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + 32)
+            size = buffer.count * stride
+            if sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 { return Array(buffer.prefix(size / stride)) }
+            guard errno == ENOMEM else { return [] }  // more processes than room: try again
+        }
+        return []
+    }
+
+    /// The `proc_pidpath` basename (`comm` is cut at 16 characters); `comm` when the
+    /// path is unreadable.
+    private static func name(pid: pid_t, comm: String) -> Name {
+        var buffer = [CChar](repeating: 0, count: Int(4 * MAXPATHLEN))
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        if length > 0 {
+            let path = String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            return Name(name: path.split(separator: "/").last.map(String.init) ?? path, path: path, comm: comm)
+        }
+        return Name(name: comm, path: nil, comm: comm)
+    }
+}
