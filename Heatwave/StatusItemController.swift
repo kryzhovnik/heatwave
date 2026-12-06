@@ -13,8 +13,6 @@ final class StatusItemController: NSObject {
         let hosting = NSHostingController(rootView: PopoverView())
         hosting.sizingOptions = [.preferredContentSize]
         popover.contentViewController = hosting
-        // Without a size the first show (at launch) is refused.
-        popover.contentSize = hosting.view.fittingSize
 
         if let button = statusItem.button {
             let image = NSImage(systemSymbolName: "flame", accessibilityDescription: "Heatwave")

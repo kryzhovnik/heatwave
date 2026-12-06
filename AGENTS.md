@@ -22,18 +22,18 @@ the machine-wide queue; run them in the background when the queue may wait.
 
 ## Layout
 
-- `project.yml`: XcodeGen spec of the `Heatwave` app target. `Heatwave.xcodeproj` and
-  `Heatwave/Info.plist` are generated and not committed.
-- `Heatwave/`: the app (AppKit delegate, status item, popover, launch options).
-- `HeatwaveCore/`: local Swift package. Library `HeatwaveCore` (pure logic and the
-  platform readers), executable `heatwave-probe`, tests `HeatwaveCoreTests` (Swift Testing).
-- `bin/`: the commands above and `bin/heavy`.
+- `project.yml` is the source of the Xcode project: edit it, not `Heatwave.xcodeproj` or
+  `Heatwave/Info.plist`, which `bin/build` regenerates and git ignores.
+- `Heatwave/` is the app; `HeatwaveCore/` is the local package with the logic that tests
+  can reach (pure rules and the platform readers behind protocols), `heatwave-probe`
+  and the tests (Swift Testing). `swift` commands run inside `HeatwaveCore/`.
 
 ## Rules
 
 - English everywhere: UI, code, comments, commits.
-- Never erase or modify the simulator iPhone 18 Pro
-  (C2097C5F-E30D-4867-8E0B-AD0C2D2A6CEC): it is the live crash-loop test case.
-- Never write the real `~/.config/heatwave/config.json5`; checks use `--config PATH`.
+- Only boot or shut down the simulator iPhone 18 Pro
+  (C2097C5F-E30D-4867-8E0B-AD0C2D2A6CEC); never erase it: it is the live crash-loop test case.
+- Checks use `--config PATH` with a file in the checkout; the real
+  `~/.config/heatwave/config.json5` belongs to the owner.
 - Tickets, spec and evidence of v1 live in `.scratch/heatwave-v1/` of the main
   checkout (gitignored); the spec's "Rules for ticket agents" holds the workflow.
