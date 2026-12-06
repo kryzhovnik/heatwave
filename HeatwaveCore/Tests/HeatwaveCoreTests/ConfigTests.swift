@@ -44,18 +44,19 @@ import Testing
 
     @Test func defaultFileTextNamesEveryKey() {
         let keys = [
-            "sample:", "interval_seconds:", "sim_interval_seconds:",
+            "sample:", "sim_interval_seconds:",
             "heavy:", "minutes:",
             "loop:", "min_pids:", "window_seconds:",
-            "ps_fallback:", "unexplained_percent:",
+            "ps:",
             "ignore_processes:",
             "debug:", "force_thermal_state:",
         ]
         for key in keys {
             #expect(Config.defaultFileText.contains(key), "missing \(key)")
         }
-        // Both heavy and loop have one.
+        // Both heavy and loop have one; both sample and ps have one.
         #expect(Config.defaultFileText.components(separatedBy: "cpu_percent:").count - 1 == 2)
+        #expect(Config.defaultFileText.components(separatedBy: " interval_seconds:").count - 1 == 2)
     }
 
     @Test func invalidJSON5IsAnError() {

@@ -3,15 +3,31 @@ import Foundation
 /// Turns readings (cumulative counters) into snapshots (rates) and keeps the
 /// snapshots of the last `windowSeconds`, the longest window a rule looks at.
 ///
-/// CPU of a process is the delta of its cumulative CPU time between two samples,
-/// divided by the wall time between them: percent of one core. A process seen for
-/// the first time (or again after a gap) is credited with its whole cumulative CPU
-/// spread over its lifetime. Identity is (pid, start time), so a reused PID is a new
-/// process.
+/// CPU of a process is the delta of its cumulative CPU time between two samples
+/// that have it, divided by the wall time between them: percent of one core. A tick
+/// without CPU for a process still present (ps did not run) keeps its counter, so
+/// the next ps run gives the delta over the whole gap. A process seen for the first
+/// time is credited with its whole cumulative CPU spread over its lifetime. Identity
+/// is (pid, start time), so a reused PID is a new process.
 public struct ProcessHistory: Sendable {
-    public let windowSeconds: Double
+    /// How far back snapshots are kept; follows the config (`SamplingParameters`).
+    public var windowSeconds: Double
     /// Oldest first.
     public private(set) var snapshots: [Snapshot] = []
+    /// The CPU readings of each process in the latest snapshot, oldest first, within
+    /// the window. Ticks without CPU for the process (ps did not run) have no point.
+    public private(set) var cpuSeries: [ProcessIdentity: [CPUPoint]] = [:]
+
+    public struct CPUPoint: Sendable, Equatable {
+        public var time: Double
+        /// Percent of one core since the process's previous point.
+        public var percent: Double
+
+        public init(time: Double, percent: Double) {
+            self.time = time
+            self.percent = percent
+        }
+    }
 
     private struct Counter: Sendable {
         var cpuNanos: UInt64
@@ -23,6 +39,12 @@ public struct ProcessHistory: Sendable {
 
     public init(windowSeconds: Double) {
         self.windowSeconds = windowSeconds
+    }
+
+    /// A history of recorded snapshots (a fixture), as if they had been sampled.
+    public init(windowSeconds: Double, snapshots: [Snapshot]) {
+        self.windowSeconds = windowSeconds
+        for snapshot in snapshots { append(snapshot) }
     }
 
     public var latest: Snapshot? { snapshots.last }
@@ -67,20 +89,43 @@ public struct ProcessHistory: Sendable {
             memory: memory, thermal: thermal, psRan: psRan
         )
 
-        // Keep counters only for processes seen now: one that drops out (exited, or
-        // ps stopped running) gets the first-seen credit when it comes back.
+        // Keep counters only for processes present now; one without CPU this tick
+        // keeps its previous counter. A process that exits and a reused PID start over.
         var next: [ProcessIdentity: Counter] = [:]
+        next.reserveCapacity(readings.count)
         for reading in readings {
-            if let cpu = reading.cpuNanos { next[reading.identity] = Counter(cpuNanos: cpu, time: time) }
+            if let cpu = reading.cpuNanos {
+                next[reading.identity] = Counter(cpuNanos: cpu, time: time)
+            } else if let previous = counters[reading.identity] {
+                next[reading.identity] = previous
+            }
         }
         counters = next
         if let host { lastHost = host }
 
+        append(snapshot)
+        return snapshot
+    }
+
+    /// Appends a computed snapshot and drops what fell out of the window.
+    public mutating func append(_ snapshot: Snapshot) {
         snapshots.append(snapshot)
-        let cutoff = time - windowSeconds
+        let cutoff = snapshot.time - windowSeconds
         if let keep = snapshots.firstIndex(where: { $0.time >= cutoff }), keep > 0 {
             snapshots.removeFirst(keep)
         }
-        return snapshot
+
+        // Mutated in place: copying every series on every tick costs more than the rest.
+        let present = Set(snapshot.processes.map(\.identity))
+        let gone = cpuSeries.keys.filter { !present.contains($0) }
+        for identity in gone { cpuSeries.removeValue(forKey: identity) }
+        for process in snapshot.processes {
+            if let percent = process.cpuPercent {
+                cpuSeries[process.identity, default: []].append(CPUPoint(time: snapshot.time, percent: percent))
+            }
+            guard let first = cpuSeries[process.identity]?.first, first.time < cutoff else { continue }
+            let keep = cpuSeries[process.identity]!.firstIndex { $0.time >= cutoff } ?? cpuSeries[process.identity]!.count
+            cpuSeries[process.identity]!.removeFirst(keep)
+        }
     }
 }

@@ -1,0 +1,6 @@
+// A short config for checks: the heavy-process rule fires after 30 s.
+// Use it with `bin/install --config "$PWD/scripts/short-heavy.json5"` or
+// `swift run heatwave-probe --config ../scripts/short-heavy.json5`, then run `yes > /dev/null`.
+{
+  heavy: { minutes: 0.5 },
+}

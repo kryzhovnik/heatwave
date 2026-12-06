@@ -1,0 +1,217 @@
+import Foundation
+import Testing
+@testable import HeatwaveCore
+
+private let me: UInt32 = 501
+
+struct P {  // a process in a hand-built snapshot
+    var pid: Int32
+    var name: String
+    var cpu: Double?
+    var uid: UInt32 = me
+
+    var sample: ProcessSample {
+        ProcessSample(
+            pid: pid, ppid: 1, uid: uid, name: name, startMicros: UInt64(pid) * 1_000,
+            cpuPercent: cpu, cpuSource: cpu == nil ? nil : (uid == me ? .rusage : .ps)
+        )
+    }
+}
+
+func snapshot(_ time: Double, _ processes: [P], thermal: ThermalState = .nominal) -> Snapshot {
+    Snapshot(
+        time: time, date: Date(timeIntervalSince1970: time), processes: processes.map(\.sample),
+        totalCPUPercent: nil, cpuCount: 8, memory: MemoryTotals(usedBytes: 1, totalBytes: 2),
+        thermal: thermal, psRan: false
+    )
+}
+
+/// Snapshots every 2 s from `from` through `through`, each with `processes(time)`.
+private func history(
+    from: Double = 0, through: Double, every step: Double = 2, _ processes: (Double) -> [P]
+) -> ProcessHistory {
+    let snapshots = stride(from: from, through: through, by: step).map { snapshot($0, processes($0)) }
+    return ProcessHistory(windowSeconds: 400, snapshots: snapshots)
+}
+
+private func evaluate(_ history: ProcessHistory, _ config: Config = .default) -> [Problem] {
+    Rules.evaluate(history: history, config: config, now: history.latest!.time, userID: me)
+}
+
+@Suite struct HeatRuleTests {
+    func problems(_ thermal: ThermalState, _ processes: [P], config: Config = .default) -> [Problem] {
+        evaluate(ProcessHistory(windowSeconds: 400, snapshots: [snapshot(0, processes, thermal: thermal)]), config)
+    }
+
+    let processes = [P(pid: 10, name: "esbuild", cpu: 86.4), P(pid: 11, name: "Xcode", cpu: 12)]
+
+    @Test func nominalIsNoProblem() {
+        #expect(problems(.nominal, processes).isEmpty)
+    }
+
+    @Test func fairIsAWarningNamingTheTopProcess() throws {
+        let heat = try #require(problems(.fair, processes).first)
+        #expect(heat.key == "heat")
+        #expect(heat.kind == .heat)
+        #expect(heat.level == .warning)
+        #expect(heat.title == "Thermal state: Fair")
+        #expect(heat.detail == "Top process: esbuild · 86% CPU")
+        #expect(heat.culprit?.name == "esbuild")
+        #expect(heat.action == .kill(ProcessIdentity(pid: 10, startMicros: 10_000), name: "esbuild"))
+        #expect(heat.action?.title == "Kill esbuild")
+    }
+
+    @Test func seriousAndCriticalAreCritical() {
+        #expect(problems(.serious, processes).first?.level == .critical)
+        #expect(problems(.critical, processes).first?.level == .critical)
+        #expect(problems(.serious, processes).first?.title == "Thermal state: Serious")
+    }
+
+    @Test func rootTopProcessHasNoAction() throws {
+        let heat = try #require(problems(.serious, [P(pid: 5, name: "WindowServer", cpu: 90, uid: 88)] + processes).first)
+        #expect(heat.culprit?.name == "WindowServer")
+        #expect(heat.action == nil)
+    }
+
+    @Test func ignoredProcessIsNotTheCulprit() throws {
+        var config = Config.default
+        config.ignoreProcesses = ["esbuild"]
+        let heat = try #require(problems(.fair, processes, config: config).first)
+        #expect(heat.culprit?.name == "Xcode")
+    }
+
+    @Test func noProcessWithCPUStillReportsTheHeat() throws {
+        let heat = try #require(problems(.fair, [P(pid: 5, name: "launchd", cpu: nil, uid: 0)]).first)
+        #expect(heat.culprit == nil)
+        #expect(heat.action == nil)
+        #expect(heat.detail == "")
+    }
+}
+
+@Suite struct HeavyRuleTests {
+    let busy = P(pid: 42, name: "yes", cpu: 99.8)
+    let idle = P(pid: 43, name: "zsh", cpu: 0.1)
+
+    @Test func firesAfterTheConfiguredMinutes() throws {
+        #expect(evaluate(history(through: 298) { _ in [busy, idle] }).isEmpty)
+        let problems = evaluate(history(through: 300) { _ in [busy, idle] })
+        let heavy = try #require(problems.first)
+        #expect(problems.count == 1)
+        #expect(heavy.key == "heavy:42:42000")
+        #expect(heavy.kind == .heavy)
+        #expect(heavy.level == .warning)
+        #expect(heavy.title == "Heavy process: yes")
+        #expect(heavy.detail == "100% CPU for 5 min")
+        #expect(heavy.action == .kill(ProcessIdentity(pid: 42, startMicros: 42_000), name: "yes"))
+    }
+
+    @Test func minutesAndThresholdComeFromTheConfig() {
+        var config = Config.default
+        config.heavy.minutes = 0.5
+        #expect(evaluate(history(through: 30) { _ in [busy] }, config).count == 1)
+        config.heavy.cpuPercent = 100
+        #expect(evaluate(history(through: 30) { _ in [busy] }, config).isEmpty)
+    }
+
+    @Test func aDipBelowTheThresholdStartsOver() {
+        let history = history(through: 400) { time in
+            [P(pid: 42, name: "yes", cpu: time == 200 ? 50 : 100)]
+        }
+        // Above since 202: 198 s at 400.
+        #expect(evaluate(history).isEmpty)
+    }
+
+    @Test func rootProcessReadEveryPsIntervalIsHeavyWithoutAction() throws {
+        // CPU only on ps ticks (every 30 s); between them the process has no reading.
+        let history = history(through: 330) { time in
+            [P(pid: 7, name: "mds_stores", cpu: time.truncatingRemainder(dividingBy: 30) == 0 ? 95 : nil, uid: 0)]
+        }
+        let heavy = try #require(evaluate(history).first)
+        #expect(heavy.title == "Heavy process: mds_stores")
+        #expect(heavy.action == nil)
+    }
+
+    @Test func staleReadingIsNotHeavy() {
+        // The last reading is from 300; at 340 it is older than a ps interval and two ticks.
+        let history = history(through: 340) { time in [P(pid: 7, name: "mds", cpu: time <= 300 ? 95 : nil, uid: 0)] }
+        #expect(evaluate(history).isEmpty)
+    }
+
+    @Test func ignoredProcessIsNotReported() {
+        var config = Config.default
+        config.ignoreProcesses = ["yes"]
+        #expect(evaluate(history(through: 300) { _ in [busy] }, config).isEmpty)
+    }
+
+    @Test func exitedProcessIsNotReported() {
+        let history = history(through: 302) { time in time < 302 ? [busy] : [idle] }
+        #expect(evaluate(history).isEmpty)
+    }
+
+    @Test func reusedPIDIsANewProcess() {
+        // Same pid, new start time at 200: the run starts over.
+        let snapshots = stride(from: 0.0, through: 300, by: 2).map { time in
+            var sample = busy.sample
+            if time >= 200 { sample.startMicros = 9_999 }
+            return Snapshot(
+                time: time, date: Date(), processes: [sample], totalCPUPercent: nil, cpuCount: 8,
+                memory: MemoryTotals(usedBytes: 1, totalBytes: 2), thermal: .nominal, psRan: false
+            )
+        }
+        #expect(evaluate(ProcessHistory(windowSeconds: 400, snapshots: snapshots)).isEmpty)
+    }
+
+    @Test func worstProblemComesFirst() {
+        let snapshots = stride(from: 0.0, through: 300, by: 2).map { snapshot($0, [busy], thermal: .serious) }
+        let problems = evaluate(ProcessHistory(windowSeconds: 400, snapshots: snapshots))
+        #expect(problems.map(\.key) == ["heat", "heavy:42:42000"])
+        #expect(problems.level == .critical)
+        #expect([Problem]().level == .normal)
+    }
+}
+
+@Suite struct NotifierTests {
+    func problem(_ key: String, level: Level = .warning, detail: String = "") -> Problem {
+        Problem(key: key, kind: .heavy, level: level, title: key, detail: detail)
+    }
+
+    @Test func postsOncePerEpisode() {
+        var notifier = Notifier()
+        #expect(notifier.update([problem("a")]).post.map(\.key) == ["a"])
+        // Still there, with another level and text: nothing to post.
+        #expect(notifier.update([problem("a", level: .critical, detail: "more")]).isEmpty)
+        #expect(notifier.update([problem("a")]).isEmpty)
+    }
+
+    @Test func withdrawsWhenTheProblemClearsAndPostsAgainWhenItComesBack() {
+        var notifier = Notifier()
+        _ = notifier.update([problem("a"), problem("b")])
+        #expect(notifier.update([problem("b")]) == Notifier.Effects(withdraw: ["a"]))
+        #expect(notifier.activeKeys == ["b"])
+        #expect(notifier.update([]) == Notifier.Effects(withdraw: ["b"]))
+        #expect(notifier.update([problem("a")]).post.map(\.key) == ["a"])
+    }
+
+    @Test func nothingToDoWithoutProblems() {
+        var notifier = Notifier()
+        #expect(notifier.update([]).isEmpty)
+    }
+}
+
+@Suite struct MonitorStateTests {
+    @Test func summarizesTheSnapshot() {
+        var processes = [P(pid: 1, name: "a", cpu: 5), P(pid: 2, name: "b", cpu: 50), P(pid: 3, name: "c", cpu: nil),
+                         P(pid: 4, name: "d", cpu: 20), P(pid: 5, name: "e", cpu: 1)].map(\.sample)
+        for index in processes.indices { processes[index].memoryBytes = UInt64(index * 100) }
+        var snap = snapshot(0, [], thermal: .fair)
+        snap.processes = processes
+        let heat = Problem(key: "heat", kind: .heat, level: .warning, title: "", detail: "")
+        let state = MonitorState(snapshot: snap, problems: [heat], configError: "bad", psError: nil, selfCPUPercent: 0.3)
+        #expect(state.topCPU.map(\.name) == ["b", "d", "a"])
+        #expect(state.topMemory.map(\.name) == ["e", "d", "c"])
+        #expect(state.level == .warning)
+        #expect(state.thermal == .fair)
+        #expect(state.configError == "bad")
+        #expect(MonitorState().level == .normal)
+    }
+}

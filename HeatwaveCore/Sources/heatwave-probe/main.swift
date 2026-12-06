@@ -1,21 +1,23 @@
 import Foundation
 import HeatwaveCore
 
-// heatwave-probe: prints what the sampler sees.
+// heatwave-probe: prints what the sampler sees and which rules fire.
 //
-//   heatwave-probe                       every interval: totals, top 10 by CPU, top 5 by memory
+//   heatwave-probe                       every sample: totals, problems, top 10 by CPU, top 5 by memory
+//   heatwave-probe --config PATH         read the config from PATH (default ~/.config/heatwave/config.json5)
 //   heatwave-probe --once                one comparable sample (two readings, one interval apart)
 //   heatwave-probe --ps-every-tick       run /bin/ps on every tick (the popover-open mode)
-//   heatwave-probe --ps-threshold PCT    run ps when CPU not owned by us exceeds PCT of one core (default 50)
-//   heatwave-probe --interval S          seconds between samples (default 2)
 //   heatwave-probe --seconds N           stop after N seconds
 //   heatwave-probe --record FILE --seconds N   also write every snapshot as JSON
+//
+// Intervals and thresholds come from the config, reloaded on every tick like the app.
 
 struct Options {
     var once = false
     var seconds: Double?
     var recordPath: String?
-    var parameters = SamplingParameters()
+    var configPath: String?
+    var psEveryTick = false
 }
 
 func parseOptions() -> Options {
@@ -28,16 +30,11 @@ func parseOptions() -> Options {
     while let argument = arguments.next() {
         switch argument {
         case "--once": options.once = true
-        case "--ps-every-tick": options.parameters.psEveryTick = true
+        case "--ps-every-tick": options.psEveryTick = true
+        case "--config": options.configPath = value(argument)
         case "--seconds":
             guard let seconds = Double(value(argument)), seconds > 0 else { fail("--seconds needs a positive number") }
             options.seconds = seconds
-        case "--interval":
-            guard let interval = Double(value(argument)), interval > 0 else { fail("--interval needs a positive number") }
-            options.parameters.intervalSeconds = interval
-        case "--ps-threshold":
-            guard let percent = Double(value(argument)), percent >= 0 else { fail("--ps-threshold needs a percent") }
-            options.parameters.psUnexplainedPercent = percent
         case "--record": options.recordPath = value(argument)
         default: fail("unknown argument \(argument)")
         }
@@ -51,26 +48,15 @@ func fail(_ message: String) -> Never {
     exit(2)
 }
 
-/// The probe's own CPU (and its ps children's) since the first tick, percent of
-/// one core. Starting after the first tick leaves out process start-up.
-struct SelfCost {
-    var startTime = MonotonicClock.now()
-    var startOwn = Self.seconds(RUSAGE_SELF)
-    var startChildren = Self.seconds(RUSAGE_CHILDREN)
-
-    static func seconds(_ who: Int32) -> Double {
-        var usage = rusage()
-        getrusage(who, &usage)
-        return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec)
-            + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6
-    }
-
+extension SelfCost {
+    /// The probe's own CPU (and its ps children's) since the first tick; starting
+    /// after the first tick leaves out process start-up.
     func line() -> String {
-        let elapsed = MonotonicClock.now() - startTime
-        guard elapsed > 0.5 else { return "self -" }
-        let own = (Self.seconds(RUSAGE_SELF) - startOwn) / elapsed * 100
-        let children = (Self.seconds(RUSAGE_CHILDREN) - startChildren) / elapsed * 100
-        return String(format: "self %.2f%% (+ps %.2f%%) over %.0fs", own, children, elapsed)
+        guard let reading = read() else { return "self -" }
+        return String(
+            format: "self %.2f%% (+ps %.2f%%) over %.0fs",
+            reading.ownPercent, reading.childrenPercent, reading.elapsedSeconds
+        )
     }
 }
 
@@ -94,7 +80,7 @@ extension String {
     func leftPad(_ width: Int) -> String { String(repeating: " ", count: max(0, width - count)) + self }
 }
 
-func printSnapshot(_ snapshot: Snapshot, selfCost: SelfCost, psError: String?) {
+func printSnapshot(_ snapshot: Snapshot, problems: [Problem], selfCost: SelfCost, psError: String?) {
     let total = snapshot.totalCPUPercent.map { String(format: "%.1f%%", $0) } ?? "-"
     let own = snapshot.processes.filter { $0.cpuSource == .rusage }.reduce(0.0) { $0 + ($1.cpuPercent ?? 0) }
     let unexplained = snapshot.totalCPUPercent.map { String(format: "%.1f%%", $0 - own) } ?? "-"
@@ -106,6 +92,11 @@ func printSnapshot(_ snapshot: Snapshot, selfCost: SelfCost, psError: String?) {
         processes \(snapshot.processes.count)  \(selfCost.line())
         """)
     if let psError { print("  ps failed: \(psError)") }
+    if problems.isEmpty { print("  problems: none") }
+    for problem in problems {
+        let action = problem.action.map { "  [\($0.title)]" } ?? ""
+        print("  \(problem.level)  \(problem.title) · \(problem.detail)\(action)")
+    }
     print("       CPU%  PID    PPID     NAME")
     let byCPU = snapshot.processes.filter { $0.cpuPercent != nil }.sorted { $0.cpuPercent! > $1.cpuPercent! }
     for process in byCPU.prefix(10) { print(row(process, String(format: "%.1f", process.cpuPercent!))) }
@@ -117,24 +108,38 @@ func printSnapshot(_ snapshot: Snapshot, selfCost: SelfCost, psError: String?) {
 }
 
 let options = parseOptions()
+var store = ConfigStore(path: options.configPath)
+print("config: \(store.url.path)\(store.error.map { " (rejected, using defaults: \($0))" } ?? "")")
 var selfCost = SelfCost()
-var collector = SnapshotCollector(parameters: options.parameters)
+var collector = SnapshotCollector(parameters: SamplingParameters(config: store.config, psEveryTick: options.psEveryTick))
 var recorded: [Snapshot] = []
-let start = MonotonicClock.now()
-let interval = options.parameters.intervalSeconds
+let userID = getuid()
 
-let first = collector.tick()
+/// Reloads the config if the file changed, then samples and evaluates the rules.
+@MainActor func tick() -> (Snapshot, [Problem]) {
+    if store.reloadIfChanged() {
+        print("config reloaded\(store.error.map { ", rejected: \($0)" } ?? "")")
+        collector.parameters = SamplingParameters(config: store.config, psEveryTick: options.psEveryTick)
+    }
+    let snapshot = collector.tick()
+    let problems = Rules.evaluate(history: collector.history, config: store.config, now: snapshot.time, userID: userID)
+    return (snapshot, problems)
+}
+
+let start = MonotonicClock.now()
+var next = start
+let (first, firstProblems) = tick()
 recorded.append(first)
 selfCost = SelfCost()
-if !options.once { printSnapshot(first, selfCost: selfCost, psError: collector.psError) }
+if !options.once { printSnapshot(first, problems: firstProblems, selfCost: selfCost, psError: collector.psError) }
 
 while true {
-    let next = start + interval * Double(recorded.count)
+    next += collector.parameters.intervalSeconds
     let wait = next - MonotonicClock.now()
     if wait > 0 { Thread.sleep(forTimeInterval: wait) }
-    let snapshot = collector.tick()
+    let (snapshot, problems) = tick()
     recorded.append(snapshot)
-    printSnapshot(snapshot, selfCost: selfCost, psError: collector.psError)
+    printSnapshot(snapshot, problems: problems, selfCost: selfCost, psError: collector.psError)
     if options.once { break }
     if let seconds = options.seconds, snapshot.time - start >= seconds { break }
 }

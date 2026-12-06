@@ -11,11 +11,13 @@ not for the App Store. Swift 6 with strict concurrency, SwiftUI content in an Ap
 bin/test                      # HeatwaveCore tests (swift test, queued)
 bin/build                     # xcodegen generate + Release build (queued); prints the .app path last
 bin/install [APP ARGS...]     # build, quit a running copy, install to ~/Applications/Heatwave.app, open it
-cd HeatwaveCore && swift run heatwave-probe
+cd HeatwaveCore && swift run heatwave-probe [--config PATH]   # what the sampler sees, which rules fire
 ```
 
-App arguments: `--config PATH` (use this config file), `--open-popover` (open the
-popover at launch, for screenshots), `--demo-icon` (icon states, ticket 02).
+App arguments: `--config PATH` (use this config file; an absolute path, `open --args`
+does not keep the working directory), `--open-popover` (open the popover at launch, for
+screenshots), `--demo-icon` (icon states, ticket 02). `scripts/short-heavy.json5` makes
+the heavy-process rule fire after 30 s of `yes > /dev/null`.
 
 Heavy commands (`xcodebuild`, a full `swift test`) go through `bin/heavy check -- …`,
 the machine-wide queue; run them in the background when the queue may wait.

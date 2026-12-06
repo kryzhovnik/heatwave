@@ -86,12 +86,49 @@ private extension ProcessHistory {
         #expect(abs(snapshot.processes[0].cpuPercent! - 10) < 1e-9)
     }
 
-    @Test func processBackAfterAGapGetsLifetimeCreditAgain() {
+    @Test func tickWithoutCPUKeepsTheCounter() {
         var history = ProcessHistory(windowSeconds: 300)
         history.record([reading(cpu: 1_000_000_000, lifetime: 10_000_000_000)], at: 0)
         history.record([reading(cpu: nil)], at: 2)  // ps did not run: no CPU this tick
+        // 8 s of CPU over the 4 s since the last reading: the delta, not the lifetime.
+        let snapshot = history.record([reading(cpu: 9_000_000_000, lifetime: 18_000_000_000)], at: 4)
+        #expect(abs(snapshot.processes[0].cpuPercent! - 200) < 1e-9)
+    }
+
+    @Test func processMissingFromATickStartsOver() {
+        var history = ProcessHistory(windowSeconds: 300)
+        history.record([reading(cpu: 1_000_000_000, lifetime: 10_000_000_000)], at: 0)
+        history.record([], at: 2)
         let snapshot = history.record([reading(cpu: 9_000_000_000, lifetime: 18_000_000_000)], at: 4)
         #expect(abs(snapshot.processes[0].cpuPercent! - 50) < 1e-9)
+    }
+
+    @Test func cpuSeriesSkipsTicksWithoutCPUAndDropsExitedProcesses() {
+        var history = ProcessHistory(windowSeconds: 300)
+        history.record([reading(pid: 1, cpu: 0, lifetime: 1), reading(pid: 2, cpu: 0, lifetime: 1)], at: 0)
+        history.record([reading(pid: 1, cpu: nil), reading(pid: 2, cpu: 1_000_000_000)], at: 2)
+        history.record([reading(pid: 1, cpu: 4_000_000_000)], at: 4)
+        let one = ProcessIdentity(pid: 1, startMicros: 1_000)
+        #expect(history.cpuSeries[one]?.map(\.time) == [0, 4])
+        #expect(abs(history.cpuSeries[one]!.last!.percent - 100) < 1e-9)
+        #expect(history.cpuSeries[ProcessIdentity(pid: 2, startMicros: 1_000)] == nil)
+    }
+
+    @Test func cpuSeriesKeepsOnlyTheWindow() {
+        var history = ProcessHistory(windowSeconds: 10)
+        for time in stride(from: 0.0, through: 30, by: 2) {
+            history.record([reading(cpu: UInt64(time) * 1_000_000_000, lifetime: 1)], at: time)
+        }
+        #expect(history.cpuSeries.values.first?.map(\.time) == [20, 22, 24, 26, 28, 30])
+    }
+
+    @Test func historyFromSnapshotsMatchesTheRecordedOne() {
+        var recorded = ProcessHistory(windowSeconds: 300)
+        recorded.record([reading(cpu: 0, lifetime: 1)], at: 0)
+        recorded.record([reading(cpu: 1_000_000_000)], at: 2)
+        let replayed = ProcessHistory(windowSeconds: 300, snapshots: recorded.snapshots)
+        #expect(replayed.snapshots == recorded.snapshots)
+        #expect(replayed.cpuSeries == recorded.cpuSeries)
     }
 
     @Test func unreadableProcessHasNoCPU() {
@@ -213,31 +250,10 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
         )
     }
 
-    /// Advance host ticks so that all cores together use `percent` of one core over the tick.
-    func load(_ percent: Double) {
-        let total: UInt64 = 8_000
-        host.ticks = HostCPUTicks(
-            busy: host.ticks.busy + UInt64(percent / 800 * Double(total)),
-            total: host.ticks.total + total, cpuCount: 8
-        )
-    }
-
-    @Test func psDoesNotRunWhenOwnProcessesExplainTheLoad() {
-        var collector = collector()
-        collector.tick(time: 0, date: Date())
-        load(40)
-        let snapshot = collector.tick(time: 2, date: Date())
-        #expect(ps.calls == 0)
-        #expect(!snapshot.psRan)
-        #expect(snapshot.processes[1].cpuPercent == nil)
-    }
-
-    @Test func psRunsWhenLoadIsUnexplainedAndFillsRootCPU() {
+    @Test func psRunsOnTheFirstTickAndFillsRootCPU() {
         ps.rows = [PsRow(pid: 20, ppid: 1, rssBytes: 4096, cpuNanos: 2_000_000_000, command: "/usr/sbin/rootd")]
         var collector = collector()
-        collector.tick(time: 0, date: Date())
-        load(200)
-        let snapshot = collector.tick(time: 2, date: Date(timeIntervalSince1970: 10))
+        let snapshot = collector.tick(time: 0, date: Date(timeIntervalSince1970: 10))
         #expect(ps.calls == 1)
         #expect(snapshot.psRan)
         let root = snapshot.processes[1]
@@ -247,32 +263,43 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
         #expect(abs(root.cpuPercent! - 20) < 0.01)
     }
 
-    @Test func psDoesNotRunOnTheFirstTick() {
-        var collector = collector()
-        collector.tick(time: 0, date: Date())
-        #expect(ps.calls == 0)
+    @Test func psRunsEveryPsInterval() {
+        var collector = collector()  // ticks every 2 s, ps every 30 s
+        for time in stride(from: 0.0, through: 62, by: 2) {
+            // Ticks drift a little; the run due at 30 s must not slip to 32 s.
+            collector.tick(time: time + (time == 30 ? -0.01 : 0), date: Date())
+        }
+        #expect(ps.calls == 3)  // 0, 30, 60
     }
 
-    @Test func psRunsWhenThermalIsSerious() {
+    @Test func rootCPUIsTheDeltaBetweenTwoPsRuns() {
+        ps.rows = [PsRow(pid: 20, ppid: 1, rssBytes: 1, cpuNanos: 2_000_000_000, command: "rootd")]
+        var collector = collector()
+        collector.tick(time: 0, date: Date(timeIntervalSince1970: 10))
+        let between = collector.tick(time: 2, date: Date(timeIntervalSince1970: 12))
+        #expect(between.processes[1].cpuPercent == nil)
+        ps.rows[0].cpuNanos = 17_000_000_000
+        let later = collector.tick(time: 30, date: Date(timeIntervalSince1970: 40))
+        // 15 s of CPU over 30 s.
+        #expect(abs(later.processes[1].cpuPercent! - 50) < 1e-9)
+    }
+
+    @Test func psRunsEveryTickWhenThermalIsSerious() {
         thermal.state = .serious
         var collector = collector()
         collector.tick(time: 0, date: Date())
-        #expect(ps.calls == 1)
+        collector.tick(time: 2, date: Date())
+        #expect(ps.calls == 2)
     }
 
-    @Test func psKeepsRunningForTheHoldTime() {
+    @Test func forcedThermalStateReplacesTheRealOne() {
         var parameters = SamplingParameters()
-        parameters.psHoldSeconds = 4
+        parameters.forceThermalState = .critical
         var collector = collector(parameters)
         collector.tick(time: 0, date: Date())
-        load(200)
-        collector.tick(time: 2, date: Date())
-        for time in [4.0, 6, 8, 10] {
-            load(0)
-            collector.tick(time: time, date: Date())
-        }
-        // Triggered at 2, held through 6.
-        #expect(ps.calls == 3)
+        let snapshot = collector.tick(time: 2, date: Date())
+        #expect(snapshot.thermal == .critical)
+        #expect(ps.calls == 2)
     }
 
     @Test func psEveryTick() {
@@ -282,6 +309,30 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
         collector.tick(time: 0, date: Date())
         collector.tick(time: 2, date: Date())
         #expect(ps.calls == 2)
+    }
+
+    @Test func parametersFollowTheConfig() {
+        var config = Config.default
+        config.sample.intervalSeconds = 1
+        config.ps.intervalSeconds = 10
+        config.heavy.minutes = 0.5
+        config.debug.forceThermalState = .fair
+        let parameters = SamplingParameters(config: config, psEveryTick: true)
+        #expect(parameters.intervalSeconds == 1)
+        #expect(parameters.psIntervalSeconds == 10)
+        #expect(parameters.forceThermalState == .fair)
+        #expect(parameters.psEveryTick)
+        // The longer of heavy (30 s) and loop (30 s) windows, plus a ps interval and two ticks.
+        #expect(parameters.windowSeconds == 42)
+        #expect(SamplingParameters(config: .default) == SamplingParameters())
+    }
+
+    @Test func historyWindowFollowsTheParameters() {
+        var collector = collector()
+        var parameters = collector.parameters
+        parameters.windowSeconds = 7
+        collector.parameters = parameters
+        #expect(collector.history.windowSeconds == 7)
     }
 
     @Test func psRowWithADifferentParentIsNotMerged() {

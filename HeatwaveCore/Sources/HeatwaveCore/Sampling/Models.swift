@@ -14,7 +14,8 @@ public struct ProcessIdentity: Hashable, Codable, Sendable {
     }
 }
 
-/// `ProcessInfo.ThermalState` as a value the core can store and compare.
+/// `ProcessInfo.ThermalState` as a value the core can store and compare; also the
+/// names `debug.force_thermal_state` accepts.
 public enum ThermalState: String, Codable, Sendable, Comparable, CaseIterable {
     case nominal, fair, serious, critical
 

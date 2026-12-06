@@ -6,7 +6,7 @@ public struct Config: Equatable, Sendable {
     public var sample = Sample()
     public var heavy = Heavy()
     public var loop = Loop()
-    public var psFallback = PsFallback()
+    public var ps = Ps()
     /// Process names (the `proc_pidpath` basename) that no rule reports.
     public var ignoreProcesses: [String] = []
     public var debug = Debug()
@@ -40,10 +40,11 @@ public struct Config: Equatable, Sendable {
         public init() {}
     }
 
-    public struct PsFallback: Equatable, Sendable {
-        /// Run `/bin/ps` when total CPU exceeds the sum of the user's own processes
-        /// by more than this, percent of one core.
-        public var unexplainedPercent: Double = 50
+    public struct Ps: Equatable, Sendable {
+        /// Seconds between two runs of `/bin/ps`, which reads root processes' CPU.
+        /// It also runs on every sample while the popover is open or the Mac is hot
+        /// (thermal state serious or critical).
+        public var intervalSeconds: Double = 30
         public init() {}
     }
 
@@ -51,11 +52,6 @@ public struct Config: Equatable, Sendable {
         /// Use this thermal state instead of the real one; nil means the real one.
         public var forceThermalState: ThermalState?
         public init() {}
-    }
-
-    /// The thermal state names the config file accepts, as in `ProcessInfo.ThermalState`.
-    public enum ThermalState: String, CaseIterable, Codable, Sendable {
-        case nominal, fair, serious, critical
     }
 }
 
@@ -129,7 +125,7 @@ extension Config {
         if loop.minPids < 2 { problems.append("loop.min_pids must be at least 2, got \(loop.minPids)") }
         positive(loop.windowSeconds, "loop.window_seconds")
         percent(loop.cpuPercent, "loop.cpu_percent")
-        percent(psFallback.unexplainedPercent, "ps_fallback.unexplained_percent")
+        positive(ps.intervalSeconds, "ps.interval_seconds")
         if !problems.isEmpty { throw ConfigError(problems: problems) }
     }
 
@@ -148,8 +144,7 @@ public struct ConfigError: Error, Equatable, Sendable, CustomStringConvertible {
 
 extension Config: Decodable {
     enum CodingKeys: String, CodingKey {
-        case sample, heavy, loop, debug
-        case psFallback = "ps_fallback"
+        case sample, heavy, loop, ps, debug
         case ignoreProcesses = "ignore_processes"
     }
 
@@ -159,7 +154,7 @@ extension Config: Decodable {
         sample = try c.decodeIfPresent(Sample.self, forKey: .sample) ?? d.sample
         heavy = try c.decodeIfPresent(Heavy.self, forKey: .heavy) ?? d.heavy
         loop = try c.decodeIfPresent(Loop.self, forKey: .loop) ?? d.loop
-        psFallback = try c.decodeIfPresent(PsFallback.self, forKey: .psFallback) ?? d.psFallback
+        ps = try c.decodeIfPresent(Ps.self, forKey: .ps) ?? d.ps
         ignoreProcesses = try c.decodeIfPresent([String].self, forKey: .ignoreProcesses) ?? d.ignoreProcesses
         debug = try c.decodeIfPresent(Debug.self, forKey: .debug) ?? d.debug
     }
@@ -219,14 +214,14 @@ extension Config.Loop: Decodable {
     }
 }
 
-extension Config.PsFallback: Decodable {
+extension Config.Ps: Decodable {
     enum CodingKeys: String, CodingKey {
-        case unexplainedPercent = "unexplained_percent"
+        case intervalSeconds = "interval_seconds"
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        unexplainedPercent = try c.decodeIfPresent(Double.self, forKey: .unexplainedPercent) ?? Self().unexplainedPercent
+        intervalSeconds = try c.decodeIfPresent(Double.self, forKey: .intervalSeconds) ?? Self().intervalSeconds
     }
 }
 
@@ -239,8 +234,8 @@ extension Config.Debug: Decodable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let name = try c.decodeIfPresent(String.self, forKey: .forceThermalState)
         if let name {
-            guard let state = Config.ThermalState(rawValue: name) else {
-                let names = Config.ThermalState.allCases.map(\.rawValue).joined(separator: ", ")
+            guard let state = ThermalState(rawValue: name) else {
+                let names = ThermalState.allCases.map(\.rawValue).joined(separator: ", ")
                 throw DecodingError.dataCorruptedError(
                     forKey: .forceThermalState, in: c,
                     debugDescription: "must be one of \(names) or null, got \"\(name)\""
@@ -284,10 +279,10 @@ extension Config {
         cpu_percent: 30,
       },
 
-      ps_fallback: {
-        // Read root processes with /bin/ps when total CPU exceeds the CPU of
-        // your own processes by more than this, percent of one core.
-        unexplained_percent: 50,
+      ps: {
+        // Seconds between two reads of root processes' CPU with /bin/ps. It also
+        // runs on every sample while the menu is open or the Mac is hot.
+        interval_seconds: 30,
       },
 
       // Process names that no rule reports, e.g. ["ffmpeg"].
