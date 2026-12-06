@@ -22,9 +22,14 @@ public struct ConfigStore: Sendable {
     public private(set) var error: String?
     private var stamp: FileStamp?
 
+    /// The file at `path` (from `--config PATH`), or `defaultURL` when nil.
+    public static func url(path: String?) -> URL {
+        path.map { URL(filePath: $0) } ?? defaultURL
+    }
+
     /// Reads the config at `path` (from `--config PATH`), or at `defaultURL` when nil.
     public init(path: String?) {
-        self.init(url: path.map { URL(filePath: $0) } ?? Self.defaultURL)
+        self.init(url: Self.url(path: path))
     }
 
     public init(url: URL) {

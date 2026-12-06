@@ -1,16 +1,280 @@
+import AppKit
+import HeatwaveCore
 import SwiftUI
 
+/// The popover under the menu bar item, per `design/Popover.dc.html`: header, the
+/// thermal / CPU / memory rows, one row per problem, the top processes, Quit.
+/// Sizes in points are the mockup's pixels.
 struct PopoverView: View {
+    let model: AppModel
+    let openConfig: () -> Void
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Heatwave")
-                .font(.headline)
-            Divider()
-            Button("Quit") { NSApp.terminate(nil) }
-                .buttonStyle(.plain)
-                .keyboardShortcut("q")
+        let state = model.state
+        VStack(alignment: .leading, spacing: 0) {
+            header(state)
+            separator
+            metrics(state)
+            if !state.problems.isEmpty {
+                separator
+                problems(state.problems)
+            }
+            separator.padding(.vertical, 4)
+            tops(state)
+            separator.padding(.vertical, 4)
+            footer(state)
         }
-        .padding(12)
-        .frame(width: 240, alignment: .leading)
+        .padding(EdgeInsets(top: 14, leading: 6, bottom: 8, trailing: 6))
+        .frame(width: 360)
+        .foregroundStyle(Palette.primary)
+        // An almost opaque menu background, as in the mockup: the popover's clear
+        // glass alone turns dark grey over a dark window and the text loses contrast.
+        .background(Palette.background.ignoresSafeArea())
+    }
+
+    // MARK: - Header
+
+    private func header(_ state: MonitorState) -> some View {
+        let worst = state.problems.first
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Image(nsImage: HeatwaveGlyph.image(size: 24, color: nil))
+                    .renderingMode(.template)
+                    .foregroundStyle(Palette.color(for: state.level))
+                    .accessibilityHidden(true)
+                Text(worst?.heading ?? "All clear")
+                    .font(.system(size: 17, weight: .bold))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Button(action: openConfig) {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 16))
+                        .frame(width: 26, height: 26)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Palette.secondary)
+                .help("Open Config")
+                .accessibilityLabel("Open Config")
+            }
+            Text(worst?.summary ?? "Nothing needs attention")
+                .font(.system(size: 13))
+                .foregroundStyle(Palette.secondary)
+                .lineLimit(1)
+            if let error = state.configError {
+                Text("Config error: \(error)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.color(for: .warning))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(error)
+            }
+        }
+        .padding(EdgeInsets(top: 0, leading: 12, bottom: 10, trailing: 12))
+    }
+
+    // MARK: - Thermal, CPU, memory
+
+    private func metrics(_ state: MonitorState) -> some View {
+        VStack(spacing: 8) {
+            metric("thermometer.medium", label: "Thermal state") {
+                Text(state.thermal.rawValue.capitalized)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Palette.color(for: state.thermal.level))
+            }
+            metric("cpu", label: "CPU") {
+                Text(state.totalCPUPercent.map { Rules.percent($0 / Double(max(state.cpuCount, 1))) } ?? "–")
+            }
+            metric("memorychip", label: "Memory") {
+                Text(Format.memory(state.memory))
+            }
+        }
+        .font(.system(size: 14))
+        .monospacedDigit()
+        .padding(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+    }
+
+    private func metric(_ symbol: String, label: String, @ViewBuilder value: () -> some View) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 15))
+                .frame(width: 18, height: 18)
+                .accessibilityLabel(label)
+            Spacer(minLength: 0)
+            value()
+        }
+    }
+
+    // MARK: - Problems
+
+    private func problems(_ problems: [Problem]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(problems) { problem in
+                ProblemRow(problem: problem) { model.perform($0) }
+            }
+        }
+        .padding(EdgeInsets(top: 6, leading: 0, bottom: 4, trailing: 0))
+    }
+
+    // MARK: - Top CPU, Top Memory
+
+    private func tops(_ state: MonitorState) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            top("Top CPU", state.topCPU) { Rules.percent($0.cpuPercent ?? 0) }
+            top("Top Memory", state.topMemory) { Format.bytes($0.memoryBytes ?? 0) }
+        }
+        .padding(EdgeInsets(top: 4, leading: 12, bottom: 6, trailing: 12))
+    }
+
+    private func top(_ title: String, _ processes: [ProcessSample], value: @escaping (ProcessSample) -> String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Palette.secondary)
+            ForEach(processes, id: \.identity) { process in
+                HStack(spacing: 8) {
+                    Text(process.name)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(value(process))
+                        .monospacedDigit()
+                        .foregroundStyle(Palette.primary.opacity(0.85))
+                }
+                .font(.system(size: 13))
+            }
+        }
+    }
+
+    // MARK: - Quit
+
+    private func footer(_ state: MonitorState) -> some View {
+        HStack {
+            MenuItemButton(title: "Quit") { NSApp.terminate(nil) }
+                .keyboardShortcut("q")
+            Spacer(minLength: 0)
+            Text("Heatwave" + (state.selfCPUPercent.map { " " + Format.selfPercent($0) } ?? ""))
+                .font(.system(size: 13))
+                .monospacedDigit()
+                .foregroundStyle(Palette.secondary)
+                .padding(.trailing, 8)
+        }
+        .padding(EdgeInsets(top: 4, leading: 4, bottom: 0, trailing: 4))
+    }
+
+    private var separator: some View {
+        Rectangle()
+            .fill(Palette.primary.opacity(0.1))
+            .frame(height: 1)
+            .padding(.horizontal, 12)
+    }
+}
+
+/// One problem: colored dot, name, value, and a round (x) button whose tooltip names
+/// the action. A problem without an action has no button.
+private struct ProblemRow: View {
+    let problem: Problem
+    let perform: (Problem.Action) -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(Palette.color(for: problem.level))
+                .frame(width: 8, height: 8)
+                .accessibilityHidden(true)
+            Text(problem.rowName)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            if let cpu = problem.culprit?.cpuPercent {
+                Text(Rules.percent(cpu))
+                    .monospacedDigit()
+                    .foregroundStyle(Palette.secondary)
+            }
+            if let action = problem.action {
+                Button { perform(action) } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(Palette.primary.opacity(0.8))
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(Palette.primary.opacity(0.08)))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(action.title)
+                .accessibilityLabel(action.title)
+            }
+        }
+        .font(.system(size: 14))
+        .frame(minHeight: 22)
+        .padding(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 8))
+    }
+}
+
+/// A plain menu-like row button that highlights under the pointer.
+private struct MenuItemButton: View {
+    let title: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 14))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Palette.primary.opacity(hovered ? 0.08 : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+}
+
+// MARK: - Text
+
+extension Problem {
+    /// The bold header for the worst problem: the part of the title before ": "
+    /// ("Heavy process" from "Heavy process: esbuild"); "Heat" for the heat rule.
+    var heading: String {
+        kind == .heat ? "Heat" : titleParts.heading
+    }
+
+    /// The grey line under the header: who the problem is about.
+    var summary: String {
+        kind == .heat ? detail : titleParts.subject
+    }
+
+    /// The name in the problem's row.
+    var rowName: String {
+        if kind == .heat { return culprit.map { "Heat · \($0.name)" } ?? "Heat" }
+        return titleParts.subject
+    }
+
+    private var titleParts: (heading: String, subject: String) {
+        guard let range = title.range(of: ": ") else { return (title, detail) }
+        return (String(title[..<range.lowerBound]), String(title[range.upperBound...]))
+    }
+}
+
+enum Format {
+    private static let gibibyte = 1_073_741_824.0
+    private static let mebibyte = 1_048_576.0
+
+    /// "1.4 GB" from 1 GB up, "296 MB" below (binary units, as Activity Monitor).
+    static func bytes(_ bytes: UInt64) -> String {
+        let value = Double(bytes)
+        if value >= gibibyte { return String(format: "%.1f GB", value / gibibyte) }
+        return "\(Int((value / mebibyte).rounded())) MB"
+    }
+
+    /// "11.4 of 16 GB".
+    static func memory(_ memory: MemoryTotals) -> String {
+        let used = Double(memory.usedBytes) / gibibyte
+        let total = Double(memory.totalBytes) / gibibyte
+        return String(format: "%.1f of %.0f GB", used, total)
+    }
+
+    /// "0.3%": Heatwave's own CPU, one decimal.
+    static func selfPercent(_ value: Double) -> String {
+        String(format: "%.1f%%", value)
     }
 }

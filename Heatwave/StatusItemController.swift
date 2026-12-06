@@ -12,10 +12,22 @@ final class StatusItemController: NSObject {
     private var level: Level = .normal
     private var appearanceObservation: NSKeyValueObservation?
 
-    override init() {
+    /// Called with true when the popover opens and false when it closes.
+    var onPopoverOpenChange: ((Bool) -> Void)?
+
+    /// `openConfig` runs after the gear button closes the popover.
+    init(model: AppModel, openConfig: @escaping () -> Void) {
         super.init()
         popover.behavior = .transient
-        let hosting = NSHostingController(rootView: PopoverView())
+        popover.delegate = self
+        // The content's background covers the arrow too.
+        popover.hasFullSizeContent = true
+        let popover = popover
+        let view = PopoverView(model: model) {
+            popover.performClose(nil)
+            openConfig()
+        }
+        let hosting = NSHostingController(rootView: view)
         hosting.sizingOptions = [.preferredContentSize]
         popover.contentViewController = hosting
 
@@ -46,7 +58,7 @@ final class StatusItemController: NSObject {
     func render(level: Level) {
         self.level = level
         guard let button = statusItem.button else { return }
-        let dark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let dark = button.effectiveAppearance.isDark
         button.image = HeatwaveGlyph.image(color: HeatwaveGlyph.color(for: level, dark: dark))
         button.title = ""
         log.info("render level=\(String(describing: level), privacy: .public) dark=\(dark, privacy: .public)")
@@ -90,5 +102,15 @@ final class StatusItemController: NSObject {
         } else {
             showPopover()
         }
+    }
+}
+
+extension StatusItemController: NSPopoverDelegate {
+    func popoverWillShow(_ notification: Notification) {
+        onPopoverOpenChange?(true)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        onPopoverOpenChange?(false)
     }
 }

@@ -1,0 +1,7 @@
+// A short config for popover screenshots with problems: the heavy-process rule fires
+// after 30 s of `yes > /dev/null`, and the thermal state is forced to serious.
+// Use it with `bin/install --open-popover --config "$PWD/scripts/short-heavy-hot.json5"`.
+{
+  heavy: { minutes: 0.5 },
+  debug: { force_thermal_state: "serious" },
+}

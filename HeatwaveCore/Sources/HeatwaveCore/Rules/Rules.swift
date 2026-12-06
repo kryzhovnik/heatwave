@@ -21,12 +21,8 @@ public enum Rules {
     /// `fair` is a warning, `serious` and `critical` are critical. The problem names
     /// the process with the most CPU in the latest snapshot.
     static func heat(_ snapshot: Snapshot, ignored: Set<String>, userID: UInt32) -> Problem? {
-        let level: Level
-        switch snapshot.thermal {
-        case .nominal: return nil
-        case .fair: level = .warning
-        case .serious, .critical: level = .critical
-        }
+        let level = snapshot.thermal.level
+        guard level > .normal else { return nil }
         let top = snapshot.processes
             .filter { $0.cpuPercent != nil && !ignored.contains($0.name) }
             .max { $0.cpuPercent! < $1.cpuPercent! }
@@ -96,7 +92,8 @@ public enum Rules {
 
     // MARK: - Formatting
 
-    static func percent(_ value: Double) -> String { "\(Int(value.rounded()))%" }
+    /// "86%": percent of one core, rounded.
+    public static func percent(_ value: Double) -> String { "\(Int(value.rounded()))%" }
 
     static func minutes(_ seconds: Double) -> String {
         seconds < 60 ? "\(Int(seconds)) s" : "\(Int(seconds / 60)) min"

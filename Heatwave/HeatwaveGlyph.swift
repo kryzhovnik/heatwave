@@ -14,8 +14,8 @@ enum HeatwaveGlyph {
     static func color(for level: Level, dark: Bool) -> NSColor? {
         switch level {
         case .normal: nil
-        case .warning: dark ? srgb(0xFF, 0xB3, 0x40) : srgb(0xB8, 0x6E, 0x00)
-        case .critical: dark ? srgb(0xFF, 0x5A, 0x4E) : srgb(0xD9, 0x2D, 0x20)
+        case .warning: dark ? NSColor(srgb: 0xFF, 0xB3, 0x40) : NSColor(srgb: 0xB8, 0x6E, 0x00)
+        case .critical: dark ? NSColor(srgb: 0xFF, 0x5A, 0x4E) : NSColor(srgb: 0xD9, 0x2D, 0x20)
         }
     }
 
@@ -45,9 +45,5 @@ enum HeatwaveGlyph {
 
     private static func point(_ x: CGFloat, _ y: CGFloat, _ scale: CGFloat) -> NSPoint {
         NSPoint(x: x * scale, y: y * scale)
-    }
-
-    private static func srgb(_ r: Int, _ g: Int, _ b: Int) -> NSColor {
-        NSColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
     }
 }
