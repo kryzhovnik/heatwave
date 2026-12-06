@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build the Release app, quit a running copy, install it to ~/Applications and open it.
+# Arguments after the script name go to the app (e.g. --open-popover, --config PATH).
+
+cd "$(dirname "$0")/.."
+
+app="$(bin/build | tail -n 1)"
+target="$HOME/Applications/Heatwave.app"
+
+if pgrep -x Heatwave >/dev/null; then
+  osascript -e 'tell application id "io.samsonov.Heatwave" to quit' >/dev/null 2>&1 || true
+  for _ in {1..50}; do pgrep -x Heatwave >/dev/null || break; sleep 0.1; done
+  pkill -x Heatwave || true
+fi
+
+mkdir -p "$HOME/Applications"
+rm -rf "$target"
+ditto "$app" "$target"
+
+if [[ $# -gt 0 ]]; then
+  open "$target" --args "$@"
+else
+  open "$target"
+fi
+echo "$target"

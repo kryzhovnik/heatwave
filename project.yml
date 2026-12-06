@@ -1,0 +1,41 @@
+name: Heatwave
+options:
+  bundleIdPrefix: io.samsonov
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+packages:
+  HeatwaveCore:
+    path: HeatwaveCore
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+targets:
+  Heatwave:
+    type: application
+    platform: macOS
+    sources:
+      - Heatwave
+    dependencies:
+      - package: HeatwaveCore
+        product: HeatwaveCore
+    info:
+      path: Heatwave/Info.plist
+      properties:
+        CFBundleDisplayName: Heatwave
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSUIElement: true
+        LSApplicationCategoryType: public.app-category.utilities
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.samsonov.Heatwave
+        PRODUCT_NAME: Heatwave
+        DEVELOPMENT_TEAM: 4T3AL9RTXP
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: Apple Development
+        ENABLE_HARDENED_RUNTIME: true
+        ENABLE_APP_SANDBOX: false
+        GENERATE_INFOPLIST_FILE: false

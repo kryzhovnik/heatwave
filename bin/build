@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Generate the Xcode project and build the Release app into build/.
+# Prints the path of the built Heatwave.app last.
+
+cd "$(dirname "$0")/.."
+
+xcodegen generate --quiet
+bin/heavy check -- xcodebuild \
+  -project Heatwave.xcodeproj \
+  -scheme Heatwave \
+  -configuration Release \
+  -destination 'platform=macOS,arch=arm64' \
+  -derivedDataPath build/DerivedData \
+  -quiet \
+  build
+
+echo "$PWD/build/DerivedData/Build/Products/Release/Heatwave.app"

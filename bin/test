@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run the HeatwaveCore package tests in the machine-wide queue.
+
+cd "$(dirname "$0")/../HeatwaveCore"
+exec ../bin/heavy check -- swift test "$@"
