@@ -42,41 +42,56 @@ public enum Rules {
 
     // MARK: - Rule 2: heavy process
 
-    /// A process at or above `heavy.cpu_percent` for at least `heavy.minutes`.
+    /// A process whose average CPU over the last `heavy.minutes` is at or above
+    /// `heavy.cpu_percent`.
     ///
-    /// "Sustained" is the trailing run of the process's CPU readings that are all at
-    /// or above the threshold; the run starts at its first reading. Ticks without a
-    /// reading (a root process between two ps runs) are no data, not a dip. A process
-    /// is heavy when the run is at least `heavy.minutes` long at `now` and its last
-    /// reading is fresh (no older than one ps interval and two ticks).
+    /// The window ends at the process's last reading, which must be fresh (no older
+    /// than one ps interval and two ticks). The process must have a reading at or
+    /// before the window's start, so its readings cover the whole window. Each reading
+    /// is the CPU since the previous one (the counters carry over ticks without a
+    /// reading), so the average weights each reading by its interval: a root process
+    /// read every ps interval and an own process read every tick get the same rule.
+    /// A single dip (CPU contention on a hot Mac) lowers the average a little instead
+    /// of restarting a count; the problem clears when the average drops below.
     static func heavy(
         _ history: ProcessHistory, latest: Snapshot, config: Config, ignored: Set<String>,
         now: Double, userID: UInt32
     ) -> [Problem] {
         let threshold = config.heavy.cpuPercent
-        let required = config.heavy.minutes * 60
+        let window = config.heavy.minutes * 60
         let freshness = config.ps.intervalSeconds + 2 * config.sample.intervalSeconds
         var problems: [Problem] = []
         for process in latest.processes where !ignored.contains(process.name) {
             guard let series = history.cpuSeries[process.identity], let last = series.last,
-                  last.percent >= threshold, now - last.time <= freshness else { continue }
-            var since = last.time
-            for point in series.reversed() {
-                guard point.percent >= threshold else { break }
-                since = point.time
-            }
-            let duration = now - since
-            guard duration >= required else { continue }
+                  now - last.time <= freshness,
+                  let average = average(series, over: window, endingAt: last.time),
+                  average >= threshold else { continue }
             let identity = process.identity
             problems.append(Problem(
                 key: "heavy:\(identity.pid):\(identity.startMicros)", kind: .heavy, level: .warning,
                 title: "Heavy process: \(process.name)",
-                detail: "\(percent(last.percent)) CPU for \(minutes(duration))",
-                culprit: Problem.Culprit(identity: identity, name: process.name, cpuPercent: last.percent),
+                detail: "\(percent(average)) CPU for \(minutes(window))",
+                culprit: Problem.Culprit(identity: identity, name: process.name, cpuPercent: average),
                 action: process.uid == userID ? .kill(identity, name: process.name) : nil
             ))
         }
         return problems
+    }
+
+    /// Average CPU over `(end - window, end]`, each reading weighted by the part of
+    /// its interval (from the previous reading) inside the window; nil when the
+    /// readings do not reach back to the window's start.
+    static func average(_ series: [ProcessHistory.CPUPoint], over window: Double, endingAt end: Double) -> Double? {
+        let start = end - window
+        guard let first = series.first, first.time <= start else { return nil }
+        var weighted = 0.0
+        var previous = first.time
+        for point in series.dropFirst() {
+            let covered = point.time - max(previous, start)
+            if covered > 0 { weighted += point.percent * covered }
+            previous = point.time
+        }
+        return window > 0 ? weighted / window : nil
     }
 
     // MARK: - Formatting

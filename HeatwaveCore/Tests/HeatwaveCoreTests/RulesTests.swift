@@ -113,11 +113,33 @@ private func evaluate(_ history: ProcessHistory, _ config: Config = .default) ->
         #expect(evaluate(history(through: 30) { _ in [busy] }, config).isEmpty)
     }
 
-    @Test func aDipBelowTheThresholdStartsOver() {
-        let history = history(through: 400) { time in
-            [P(pid: 42, name: "yes", cpu: time == 200 ? 50 : 100)]
+    @Test func singleDipsStillFire() throws {
+        // 100% with a 2 s dip to 40% every 50 s (contention on a hot Mac): average 97.6%.
+        let history = history(through: 300) { time in
+            [P(pid: 42, name: "yes", cpu: time.truncatingRemainder(dividingBy: 50) == 0 ? 40 : 100)]
         }
-        // Above since 202: 198 s at 400.
+        let heavy = try #require(evaluate(history).first)
+        #expect(heavy.detail == "98% CPU for 5 min")
+    }
+
+    @Test func averageBelowTheThresholdDoesNotFire() {
+        // Every other tick at 40%: average 70%.
+        let history = history(through: 400) { time in
+            [P(pid: 42, name: "yes", cpu: time.truncatingRemainder(dividingBy: 4) == 0 ? 40 : 100)]
+        }
+        #expect(evaluate(history).isEmpty)
+    }
+
+    @Test func clearsWhenTheAverageDrops() {
+        let processes: (Double) -> [P] = { time in [P(pid: 42, name: "yes", cpu: time <= 300 ? 100 : 20)] }
+        // At 360: 240 s at 100% and 60 s at 20% average 84%; at 380, 78.7%.
+        #expect(evaluate(history(through: 360, processes)).count == 1)
+        #expect(evaluate(history(through: 380, processes)).isEmpty)
+    }
+
+    @Test func readingsMustCoverTheWholeWindow() {
+        // First seen at 100: by 398 it has 298 s of readings.
+        let history = history(through: 398) { time in time < 100 ? [] : [P(pid: 42, name: "yes", cpu: 100)] }
         #expect(evaluate(history).isEmpty)
     }
 

@@ -17,7 +17,9 @@ import Testing
 
     /// Replays the fixture tick by tick, as the sampler would, and returns the
     /// problems at each tick.
-    static func replay(_ config: Config) -> [(time: Double, problems: [Problem])] {
+    static func replay(
+        _ config: Config, snapshots: [Snapshot] = snapshots
+    ) -> [(time: Double, problems: [Problem])] {
         var history = ProcessHistory(windowSeconds: SamplingParameters(config: config).windowSeconds)
         return snapshots.map { snapshot in
             history.append(snapshot)
@@ -36,6 +38,7 @@ import Testing
         #expect(readings.dropFirst().allSatisfy { $0 >= 80 })
     }
 
+    /// Fires once yes has been seen for 5 minutes (its average is ~100%).
     @Test func heavyFiresAfterFiveMinutesAndClearsWhenYesExits() throws {
         let ticks = Self.replay(.default)
         let firing = ticks.filter { !$0.problems.isEmpty }
@@ -50,6 +53,18 @@ import Testing
         #expect(Set(firing.flatMap { $0.problems.map(\.key) }) == [heavy.key])
         #expect(firing.last!.time == yesEnd)
         #expect(ticks.filter { $0.time > yesEnd }.allSatisfy { $0.problems.isEmpty })
+    }
+
+    @Test func dipsUnderContentionDoNotRestartTheCount() throws {
+        // Every tenth reading of yes drops to 40%, as when other work takes its core.
+        var dipped = Self.snapshots
+        for index in dipped.indices where index % 10 == 0 {
+            for p in dipped[index].processes.indices where dipped[index].processes[p].name == "yes" {
+                dipped[index].processes[p].cpuPercent = 40
+            }
+        }
+        let first = try #require(Self.replay(.default, snapshots: dipped).first { !$0.problems.isEmpty })
+        #expect(first.time - yesStart <= 300 + 2 * 2)
     }
 
     @Test func notifierPostsOnceAndWithdrawsOnce() {
