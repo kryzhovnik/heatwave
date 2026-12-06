@@ -120,7 +120,7 @@ extension Config {
             if !(value > 0 && value.isFinite) { problems.append("\(key) must be greater than 0, got \(format(value))") }
         }
         func percent(_ value: Double, _ key: String) {
-            if !(value > 0 && value <= 100) { problems.append("\(key) must be between 0 and 100, got \(format(value))") }
+            if !(value > 0 && value <= 100) { problems.append("\(key) must be greater than 0 and at most 100, got \(format(value))") }
         }
         positive(sample.intervalSeconds, "sample.interval_seconds")
         positive(sample.simIntervalSeconds, "sample.sim_interval_seconds")
@@ -203,7 +203,17 @@ extension Config.Loop: Decodable {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Self()
-        minPids = try c.decodeIfPresent(Int.self, forKey: .minPids) ?? d.minPids
+        // Decoded as Double: Foundation rejects 4.5 for Int without naming the key.
+        if let value = try c.decodeIfPresent(Double.self, forKey: .minPids) {
+            guard value == value.rounded(), let whole = Int(exactly: value) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .minPids, in: c, debugDescription: "expected a whole number"
+                )
+            }
+            minPids = whole
+        } else {
+            minPids = d.minPids
+        }
         windowSeconds = try c.decodeIfPresent(Double.self, forKey: .windowSeconds) ?? d.windowSeconds
         cpuPercent = try c.decodeIfPresent(Double.self, forKey: .cpuPercent) ?? d.cpuPercent
     }

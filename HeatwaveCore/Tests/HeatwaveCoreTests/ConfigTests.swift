@@ -45,7 +45,7 @@ import Testing
     @Test func defaultFileTextNamesEveryKey() {
         let keys = [
             "sample:", "interval_seconds:", "sim_interval_seconds:",
-            "heavy:", "cpu_percent:", "minutes:",
+            "heavy:", "minutes:",
             "loop:", "min_pids:", "window_seconds:",
             "ps_fallback:", "unexplained_percent:",
             "ignore_processes:",
@@ -54,6 +54,8 @@ import Testing
         for key in keys {
             #expect(Config.defaultFileText.contains(key), "missing \(key)")
         }
+        // Both heavy and loop have one.
+        #expect(Config.defaultFileText.components(separatedBy: "cpu_percent:").count - 1 == 2)
     }
 
     @Test func invalidJSON5IsAnError() {
@@ -65,6 +67,19 @@ import Testing
             try Config.parse(#"{ loop: { min_pids: "four" } }"#)
         }
         #expect(error?.description == "loop.min_pids: expected a number")
+    }
+
+    @Test func errorsAreReadable() {
+        let cases = [
+            "{ heavy: ": "Invalid JSON5: Unexpected end of file",
+            "{ loop: { min_pids: 4.5 } }": "loop.min_pids: expected a whole number",
+            "[]": "config: expected an object",
+            "{ ignore_processes: [1] }": "ignore_processes[0]: expected a string",
+        ]
+        for (text, message) in cases {
+            let error = #expect(throws: ConfigError.self) { try Config.parse(text) }
+            #expect(error?.description == message)
+        }
     }
 
     @Test func unknownThermalStateIsAnError() {
@@ -82,7 +97,7 @@ import Testing
         }
         #expect(error?.problems == [
             "sample.interval_seconds must be greater than 0, got 0",
-            "heavy.cpu_percent must be between 0 and 100, got 120",
+            "heavy.cpu_percent must be greater than 0 and at most 100, got 120",
             "loop.min_pids must be at least 2, got 1",
         ])
     }

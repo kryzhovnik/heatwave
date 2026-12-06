@@ -4,7 +4,7 @@ import HeatwaveCore
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let options = LaunchOptions.current
-    /// The sampler (ticket 04) calls `reloadIfChanged()` on each tick.
+    /// Whoever owns the sampling tick calls `reloadIfChanged()` on each tick.
     private var configStore = ConfigStore(path: LaunchOptions.current.configPath)
     private var statusItemController: StatusItemController?
 
