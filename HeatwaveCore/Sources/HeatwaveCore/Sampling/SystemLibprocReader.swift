@@ -9,10 +9,15 @@ import Synchronization
 /// - `proc_pid_rusage(RUSAGE_INFO_V4)` gives CPU time and footprint, but only for
 ///   the user's own processes (EPERM for root and other users), so it is called
 ///   only for processes with our uid.
-/// - `proc_pidpath` gives the name; it is read once per process and cached.
+/// - `proc_pidpath` gives the path and the name; read once per process and cached.
 public final class SystemLibprocReader: LibprocReader {
     private let timebase: MachTimebase
-    private let paths = Mutex<[ProcessIdentity: String]>([:])
+    private let names = Mutex<[ProcessIdentity: Name]>([:])
+
+    private struct Name: Sendable {
+        var name: String
+        var path: String?
+    }
 
     public init(timebase: MachTimebase = .current) {
         self.timebase = timebase
@@ -22,8 +27,9 @@ public final class SystemLibprocReader: LibprocReader {
         let processes = Self.allProcesses()
         let nowTicks = mach_absolute_time()
         let ownUID = getuid()
-        let knownPaths = paths.withLock { $0 }
-        var seenPaths: [ProcessIdentity: String] = [:]
+        let known = names.withLock { $0 }
+        var seen: [ProcessIdentity: Name] = [:]
+        seen.reserveCapacity(processes.count)
         var readings: [ProcessReading] = []
         readings.reserveCapacity(processes.count)
 
@@ -31,26 +37,21 @@ public final class SystemLibprocReader: LibprocReader {
             let pid = info.kp_proc.p_pid
             guard pid > 0 else { continue }
             let start = info.kp_proc.p_un.__p_starttime
+            let identity = ProcessIdentity(
+                pid: pid, startMicros: UInt64(start.tv_sec) * 1_000_000 + UInt64(start.tv_usec)
+            )
+            let name = known[identity] ?? Self.name(pid: pid, comm: info.kp_proc.p_comm)
+            seen[identity] = name
             var reading = ProcessReading(
                 pid: pid, ppid: info.kp_eproc.e_ppid, uid: info.kp_eproc.e_ucred.cr_uid,
-                name: withUnsafeBytes(of: info.kp_proc.p_comm) { raw in
-                    String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
-                },
-                startMicros: UInt64(start.tv_sec) * 1_000_000 + UInt64(start.tv_usec)
+                name: name.name, path: name.path, startMicros: identity.startMicros
             )
             if reading.uid == ownUID, !readUsage(into: &reading, nowTicks: nowTicks), errno == ESRCH {
                 continue  // exited during the scan
             }
-
-            let identity = reading.identity
-            if let path = knownPaths[identity] ?? Self.path(pid: pid) {
-                seenPaths[identity] = path
-                reading.path = path
-                if let base = path.split(separator: "/").last { reading.name = String(base) }
-            }
             readings.append(reading)
         }
-        paths.withLock { $0 = seenPaths }
+        names.withLock { $0 = seen }
         return readings
     }
 
@@ -122,10 +123,16 @@ public final class SystemLibprocReader: LibprocReader {
         return []
     }
 
-    private static func path(pid: pid_t) -> String? {
+    /// The `proc_pidpath` basename (`comm` is cut at 16 characters); `comm` when the
+    /// path is unreadable.
+    private static func name(pid: pid_t, comm: some Any) -> Name {
         var buffer = [CChar](repeating: 0, count: Int(4 * MAXPATHLEN))
         let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
-        guard length > 0 else { return nil }
-        return String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        if length > 0 {
+            let path = String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            return Name(name: path.split(separator: "/").last.map(String.init) ?? path, path: path)
+        }
+        let short = withUnsafeBytes(of: comm) { raw in String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self) }
+        return Name(name: short, path: nil)
     }
 }
