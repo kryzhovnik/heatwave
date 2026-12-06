@@ -8,7 +8,9 @@ import SwiftUI
 /// Plain colors, not the vibrant `.primary` / `.secondary` styles: on the popover's
 /// glass those blend with whatever window is behind it.
 enum Palette {
-    static let primary = Color(nsColor: .labelColor)
+    /// Primary text: the mockup's `#1C1C1E` light. `labelColor` came out mid-grey
+    /// (#474645) on the real popover.
+    static let primary = dynamic(light: NSColor(srgb: 0x1C, 0x1C, 0x1E), dark: NSColor(srgb: 0xF5, 0xF5, 0xF7))
 
     /// Secondary text: `#6E6E73` light, `#A1A1A6` dark.
     static let secondary = dynamic(light: NSColor(srgb: 0x6E, 0x6E, 0x73), dark: NSColor(srgb: 0xA1, 0xA1, 0xA6))
@@ -20,7 +22,8 @@ enum Palette {
 
     /// The color of a level; the primary color when normal.
     static func color(for level: Level) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
+        guard level > .normal else { return primary }
+        return Color(nsColor: NSColor(name: nil) { appearance in
             HeatwaveGlyph.color(for: level, dark: appearance.isDark) ?? .labelColor
         })
     }
