@@ -35,17 +35,27 @@ public struct MonitorState: Equatable, Sendable {
         cpuCount = snapshot.cpuCount
         memory = snapshot.memory
         self.problems = problems
-        topCPU = Self.top(snapshot.processes, by: \.cpuPercent)
-        topMemory = Self.top(snapshot.processes, by: \.memoryBytes)
+        topCPU = Self.top(snapshot.processes) { $0.cpuPercent }
+        topMemory = Self.top(snapshot.processes) { $0.memoryBytes }
         self.configError = configError
         self.psError = psError
         self.selfCPUPercent = selfCPUPercent
     }
 
+    /// The `topCount` largest by `value`, largest first; one pass, no full sort (it
+    /// runs on every tick over all processes).
     private static func top<Value: Comparable>(
-        _ processes: [ProcessSample], by value: KeyPath<ProcessSample, Value?>
+        _ processes: [ProcessSample], by value: (ProcessSample) -> Value?
     ) -> [ProcessSample] {
-        let known = processes.filter { $0[keyPath: value] != nil }
-        return Array(known.sorted { $0[keyPath: value]! > $1[keyPath: value]! }.prefix(topCount))
+        var best: [(value: Value, index: Int)] = []
+        best.reserveCapacity(topCount + 1)
+        for (index, process) in processes.enumerated() {
+            guard let current = value(process) else { continue }
+            guard best.count < topCount || current > best[best.count - 1].value else { continue }
+            let position = best.firstIndex { current > $0.value } ?? best.count
+            best.insert((current, index), at: position)
+            if best.count > topCount { best.removeLast() }
+        }
+        return best.map { processes[$0.index] }
     }
 }
