@@ -1,0 +1,60 @@
+import Foundation
+
+/// Runs `/bin/ps -axo pid=,ppid=,rss=,time=,comm=` (setuid root, so it sees root
+/// processes). The caller runs it only on demand; its cost is the child's, not ours.
+public struct SystemPsReader: PsReader {
+    public struct Failure: Error, CustomStringConvertible {
+        public var description: String
+    }
+
+    public init() {}
+
+    public func read() throws -> [PsRow] {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/ps")
+        process.arguments = ["-axo", "pid=,ppid=,rss=,time=,comm="]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        // Read to EOF before waiting: the output is larger than the pipe buffer.
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw Failure(description: "/bin/ps exited with status \(process.terminationStatus)")
+        }
+        return Self.parse(String(decoding: data, as: UTF8.self))
+    }
+
+    /// Parses ps output; `comm` is the rest of the line (paths contain spaces).
+    /// Lines that do not parse are skipped.
+    public static func parse(_ text: String) -> [PsRow] {
+        text.split(separator: "\n").compactMap { line in
+            let fields = line.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: true)
+            guard fields.count == 5,
+                  let pid = Int32(fields[0]), let ppid = Int32(fields[1]),
+                  let rssKB = UInt64(fields[2]), let cpu = parseTime(fields[3]) else { return nil }
+            return PsRow(pid: pid, ppid: ppid, rssBytes: rssKB * 1024, cpuNanos: cpu, command: String(fields[4]))
+        }
+    }
+
+    /// ps `time`: `[[dd-]hh:]mm:ss.cc`; minutes may exceed 59 (`166:03.36`).
+    static func parseTime(_ text: Substring) -> UInt64? {
+        var days: UInt64 = 0
+        var rest = text
+        if let dash = rest.firstIndex(of: "-") {
+            guard let d = UInt64(rest[..<dash]) else { return nil }
+            days = d
+            rest = rest[rest.index(after: dash)...]
+        }
+        let parts = rest.split(separator: ":")
+        guard (2...3).contains(parts.count), let seconds = Double(parts.last!) else { return nil }
+        var minutes: UInt64 = 0
+        for part in parts.dropLast() {
+            guard let value = UInt64(part) else { return nil }
+            minutes = minutes * 60 + value
+        }
+        let totalSeconds = Double(days * 86_400 + minutes * 60) + seconds
+        return UInt64((totalSeconds * 1e9).rounded())
+    }
+}
