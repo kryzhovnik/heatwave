@@ -1,0 +1,8 @@
+/.scratch/
+/.worktrees/
+/*.xcodeproj/
+/build/
+.build/
+DerivedData/
+.DS_Store
+xcuserdata/

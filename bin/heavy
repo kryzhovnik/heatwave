@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run a heavy command in a machine-wide queue (https://github.com/mokevnin/heavy),
+# so parallel checkouts and agents take turns instead of stalling the machine.
+#
+# Usage: bin/heavy suite|check -- COMMAND [ARGS...]
+#
+#   suite  full test suites and system tests (long)
+#   check  project-wide linters, security scans, JS tests, builds (short)
+#
+# Pool sizes come from ~/.config/heavy/pools.env, the one place on the machine
+# that sets them: every caller of a pool must use the same number. On CI, or
+# without heavy or that file, the command runs at once. The command runs under
+# nice, a suite with at most HEAVY_SUITE_WORKERS test workers, and a check with
+# at most HEAVY_CHECK_WORKERS RuboCop or Vitest workers. A count already set wins.
+
+usage() { sed -n '7,10p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
+
+[[ $# -ge 3 && "$2" == "--" ]] || usage
+pool="$1"
+shift 2
+
+config="${HEAVY_CONFIG:-$HOME/.config/heavy/pools.env}"
+if [[ -f "$config" ]]; then
+  set -a
+  # shellcheck source=/dev/null
+  . "$config"
+  set +a
+fi
+
+case "$pool" in
+  suite)
+    slots="${HEAVY_SUITE_SLOTS:-}"
+    if [[ -z "${PARALLEL_WORKERS:-}" && -n "${HEAVY_SUITE_WORKERS:-}" ]]; then
+      export PARALLEL_WORKERS="$HEAVY_SUITE_WORKERS"
+    fi
+    ;;
+  check)
+    slots="${HEAVY_CHECK_SLOTS:-}"
+    if [[ -n "${HEAVY_CHECK_WORKERS:-}" ]]; then
+      export PARALLEL_PROCESSOR_COUNT="${PARALLEL_PROCESSOR_COUNT:-$HEAVY_CHECK_WORKERS}"
+      export VITEST_MAX_WORKERS="${VITEST_MAX_WORKERS:-$HEAVY_CHECK_WORKERS}"
+    fi
+    ;;
+  *) usage ;;
+esac
+
+if [[ -n "${CI:-}" ]]; then
+  exec "$@"
+fi
+
+if [[ -z "$slots" ]] || ! command -v heavy >/dev/null; then
+  echo "bin/heavy: no queue (install heavy and set up $config); running at once" >&2
+  exec nice -n 10 "$@"
+fi
+
+exec nice -n 10 heavy --pool "$pool" --slots "$slots" -- "$@"
