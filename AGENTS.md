@@ -17,9 +17,14 @@ cd HeatwaveCore && swift run heatwave-probe [--config PATH]   # what the sampler
 App arguments: `--config PATH` (use this config file; an absolute path, `open --args`
 does not keep the working directory), `--open-popover` (open the popover at launch, for
 screenshots), `--demo-icon` (icon states, ticket 02), `--fire-action KEY` (perform the
-action of the problem with this key once, as its (x) button would; e.g. `heat`),
+action of the problem with this key once, as its (x) button would; e.g. `heat`, and
+`heavy` matches any `heavy:<pid>:<start>`), `--press-notification KEY` (press the button of
+that problem's notification once, right after it is posted; works without notification
+permission),
 `--render-popover PATH` (write the popover's content as a PNG after each sample; for
-evidence while the screen is locked). `scripts/short-heavy.json5` makes the
+evidence while the screen is locked). Every notification post, withdraw and button press is logged:
+`log show --last 5m --predicate 'subsystem == "io.samsonov.Heatwave"'`.
+`scripts/short-heavy.json5` makes the
 heavy-process rule fire after 30 s of `yes > /dev/null`; `scripts/short-heavy-hot.json5`
 also forces the thermal state to serious. `scripts/crashloop.sh [SECONDS]`
 is a synthetic crash loop (perl children under one bash) for the crash-loop rule;
