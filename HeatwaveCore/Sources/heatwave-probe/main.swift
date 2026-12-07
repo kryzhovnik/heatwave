@@ -93,7 +93,7 @@ extension String {
 
 /// The popover's Top CPU, ten rows: average percent of one core over the window.
 func printWindowTop(_ window: CPUWindow) {
-    print("  window CPU%  GROUP (top over \(Int(window.windowSeconds / 60)) min, covered \(Int(window.coveredSeconds)) s)")
+    print("  window CPU%  GROUP (\(MonitorState.topCPUTitle(minutes: window.windowSeconds / 60)), covered \(Int(window.coveredSeconds)) s)")
     for group in window.top(10) { print("  \(String(format: "%.1f", group.percent).leftPad(10))  \(group.name)") }
 }
 

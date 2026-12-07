@@ -63,8 +63,10 @@ public struct MonitorState: Equatable, Sendable {
     }
 
     /// "Top CPU · 10 min".
-    public var topCPUTitle: String {
-        let minutes = topCPUMinutes == topCPUMinutes.rounded() ? String(Int(topCPUMinutes)) : String(topCPUMinutes)
-        return "Top CPU · \(minutes) min"
+    public var topCPUTitle: String { Self.topCPUTitle(minutes: topCPUMinutes) }
+
+    public static func topCPUTitle(minutes: Double) -> String {
+        let text = minutes == minutes.rounded() ? String(Int(minutes)) : String(minutes)
+        return "Top CPU · \(text) min"
     }
 }

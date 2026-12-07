@@ -181,6 +181,22 @@ import Testing
         #expect(window.top(3).map(\.name) == ["Google Chrome", "iPhone 18 Pro", "Xcode"])
     }
 
+    @Test func aDeviceGroupOutlivesItsSimulator() {
+        // The device shuts down at 10 s: its launchd_sim and children are gone, and the
+        // snapshot has no simulators; their CPU stays under the device's name.
+        let device = SimDevice(udid: "C2097C5F", name: "iPhone 18 Pro", launchd: ProcessIdentity(pid: 7, startMicros: Self.micros(-500)))
+        var window = CPUWindow(windowSeconds: 600)
+        for tick in 0...10 {
+            let t = Double(tick * 2)
+            let running = t <= 10
+            window.record(Self.snapshot(
+                t, running ? [Self.process(70, "SpringBoard", cpu: t * 0.5, ppid: 7)] : [],
+                simulators: running ? [device] : []
+            ))
+        }
+        #expect(Self.percents(window) == ["iPhone 18 Pro": 25])
+    }
+
     @Test func groupNames() {
         let device = SimDevice(udid: "U", name: nil, launchd: ProcessIdentity(pid: 7, startMicros: 1))
         let simulators: [Int32: SimDevice] = [7: device]
