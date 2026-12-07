@@ -40,8 +40,10 @@ import Testing
         }
     }
 
-    static func percents(_ window: CPUWindow) -> [String: Double] {
-        Dictionary(uniqueKeysWithValues: window.top(10).map { ($0.name, ($0.percent * 10).rounded() / 10) })
+    static func percents(_ window: CPUWindow, windowSeconds: Double? = nil) -> [String: Double] {
+        Dictionary(uniqueKeysWithValues: window.top(10, windowSeconds: windowSeconds).map {
+            ($0.name, ($0.percent * 10).rounded() / 10)
+        })
     }
 
     @Test func averagesOverTheWholeWindowOnceItIsFull() {
@@ -50,7 +52,7 @@ import Testing
         Self.run(&window, to: 900) { t in
             [Self.process(10, "busy", cpu: 100 + t * 0.5), Self.process(11, "idle", cpu: 5)]
         }
-        #expect(window.coveredSeconds >= 600 && window.coveredSeconds <= 630)
+        #expect(window.coveredSeconds >= 600 && window.coveredSeconds <= 610)
         #expect(Self.percents(window) == ["busy": 50])
         #expect(window.top(3).map(\.name) == ["busy"])
     }
@@ -84,6 +86,60 @@ import Testing
         // Once the window starts after its exit, it is gone.
         Self.run(&window, from: 702, to: 920) { t in [Self.process(10, "other", cpu: 1 + t * 0.1)] }
         #expect(Self.percents(window)["yes"] == nil)
+    }
+
+    @Test func severalWindowsFromOneBuffer() {
+        // 600 s kept. "steady" uses a tenth of a core all the time; "burst" a full
+        // core only in the last 30 s.
+        var window = CPUWindow(windowSeconds: 600)
+        Self.run(&window, to: 900) { t in
+            var processes = [Self.process(10, "steady", cpu: t * 0.1)]
+            if t >= 870 { processes.append(Self.process(20, "burst", cpu: t - 870, started: 870)) }
+            return processes
+        }
+        // Checkpoints every 10 s: a window covers at most 10 s more than its length.
+        let minute = window.coveredSeconds(windowSeconds: 60)
+        let five = window.coveredSeconds(windowSeconds: 300)
+        #expect(minute >= 60 && minute < 70)
+        #expect(five >= 300 && five < 310)
+        #expect(window.coveredSeconds(windowSeconds: 600) == window.coveredSeconds)
+        #expect(Self.percents(window, windowSeconds: 60) == [
+            "steady": 10, "burst": (30 / minute * 1000).rounded() / 10,
+        ])
+        #expect(Self.percents(window, windowSeconds: 300) == [
+            "steady": 10, "burst": (30 / five * 1000).rounded() / 10,
+        ])
+        #expect(window.top(1, windowSeconds: 60).map(\.name) == ["burst"])
+        #expect(window.top(1, windowSeconds: 600).map(\.name) == ["steady"])
+    }
+
+    @Test func aWindowLongerThanTheCoveredTimeDividesByTheCoveredTime() {
+        // 90 s of samples: the 5- and 10-minute windows both start at the first sample.
+        var window = CPUWindow(windowSeconds: 600)
+        Self.run(&window, to: 90) { t in [Self.process(10, "busy", cpu: 3 + t * 0.5)] }
+        #expect(window.coveredSeconds(windowSeconds: 300) == 90)
+        #expect(window.coveredSeconds(windowSeconds: 600) == 90)
+        #expect(Self.percents(window, windowSeconds: 300) == ["busy": 50])
+        #expect(Self.percents(window, windowSeconds: 600) == ["busy": 50])
+        // Longer than what the buffer keeps: the kept part only.
+        #expect(window.coveredSeconds(windowSeconds: 3600) == 90)
+    }
+
+    @Test func anExitedProcessLeavesAShortWindowFirst() {
+        // "yes" burns a full core from 100 s to 220 s and exits; at 400 s the 1-minute
+        // window starts after its exit, the 10-minute one before its start.
+        var window = CPUWindow(windowSeconds: 600)
+        Self.run(&window, to: 400) { t in
+            var processes = [Self.process(10, "other", cpu: t * 0.01)]
+            if t >= 100, t <= 220 { processes.append(Self.process(20, "yes", cpu: t - 100, started: 100)) }
+            return processes
+        }
+        #expect(Self.percents(window, windowSeconds: 60)["yes"] == nil)
+        #expect(Self.percents(window, windowSeconds: 600)["yes"] == (120.0 / 400 * 1000).rounded() / 10)
+        #expect(window.tops(3, minutes: [1, 10]) == [
+            CPUWindow.Top(minutes: 1, groups: window.top(3, windowSeconds: 60)),
+            CPUWindow.Top(minutes: 10, groups: window.top(3, windowSeconds: 600)),
+        ])
     }
 
     @Test func aProcessThatExitedSpansTheWindowStartCountsOnlyItsCPUInside() {

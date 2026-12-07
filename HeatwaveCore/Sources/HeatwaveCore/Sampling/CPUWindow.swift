@@ -1,19 +1,23 @@
 import Foundation
 
-/// Who used the most CPU over the last `windowSeconds` (`top.window_minutes`), by
-/// group: a simulator device, an app, or a process name. The popover's "Top CPU".
+/// Who used the most CPU over a recent window, by group: a simulator device, an app,
+/// or a process name. The popover's "Top CPU", for each of `top.windows`.
 ///
 /// Fed one snapshot per tick. It keeps the last known cumulative CPU of each process
 /// (identity = pid + start time) and, every `checkpointSeconds`, a checkpoint of all
-/// of them; the newest checkpoint at or before the window start is the baseline. A
+/// of them, for `windowSeconds` (the longest window). Any window up to that length
+/// is computed from the same checkpoints: the newest checkpoint at or before the
+/// window start is its baseline. A
 /// process's CPU in the window is its last known value minus its baseline value; one
 /// that started after the baseline counts whole. A process that exited keeps its
 /// last value until the baseline passes its exit. A tick without CPU for a process
 /// (rusage deferred it, ps did not run) keeps its last known value.
 ///
 /// A group's value is its CPU in the window divided by the time covered since the
-/// baseline: until the window is full, the time since the first sample.
+/// baseline: until the window is full, the time since the first sample. With a
+/// checkpoint every 10 s a window covers up to 10 s more than its length.
 public struct CPUWindow: Sendable {
+    /// How much history to keep: the longest window.
     public var windowSeconds: Double
     public let checkpointSeconds: Double
 
@@ -25,6 +29,17 @@ public struct CPUWindow: Sendable {
         public init(name: String, percent: Double) {
             self.name = name
             self.percent = percent
+        }
+    }
+
+    /// The top of one window, `minutes` long.
+    public struct Top: Equatable, Sendable {
+        public var minutes: Double
+        public var groups: [Group]
+
+        public init(minutes: Double, groups: [Group]) {
+            self.minutes = minutes
+            self.groups = groups
         }
     }
 
@@ -51,15 +66,26 @@ public struct CPUWindow: Sendable {
     private var checkpoints: [Checkpoint] = []
     private var latestTime: Double?
 
-    public init(windowSeconds: Double, checkpointSeconds: Double = 30) {
+    public init(windowSeconds: Double, checkpointSeconds: Double = 10) {
         self.windowSeconds = windowSeconds
         self.checkpointSeconds = checkpointSeconds
     }
 
-    /// Seconds between the baseline and the latest snapshot.
-    public var coveredSeconds: Double {
-        guard let latestTime, let baseline = checkpoints.first else { return 0 }
+    /// Seconds between the oldest baseline and the latest snapshot.
+    public var coveredSeconds: Double { coveredSeconds(windowSeconds: windowSeconds) }
+
+    /// Seconds between the baseline of a window `windowSeconds` long and the latest
+    /// snapshot.
+    public func coveredSeconds(windowSeconds: Double) -> Double {
+        guard let latestTime, let baseline = baseline(windowSeconds: windowSeconds) else { return 0 }
         return latestTime - baseline.time
+    }
+
+    /// The newest checkpoint at or before the start of the window, else the oldest.
+    private func baseline(windowSeconds: Double) -> Checkpoint? {
+        guard let latestTime else { return nil }
+        let start = latestTime - windowSeconds
+        return checkpoints.last { $0.time <= start } ?? checkpoints.first
     }
 
     public mutating func record(_ snapshot: Snapshot) {
@@ -101,11 +127,17 @@ public struct CPUWindow: Sendable {
         }
     }
 
-    /// The `count` groups with the most CPU in the window, largest first; groups
-    /// that used none are left out.
-    public func top(_ count: Int) -> [Group] {
-        let covered = coveredSeconds
-        guard covered > 0, let baseline = checkpoints.first else { return [] }
+    /// The top of each window, `minutes` long, in the given order.
+    public func tops(_ count: Int, minutes: [Double]) -> [Top] {
+        minutes.map { Top(minutes: $0, groups: top(count, windowSeconds: $0 * 60)) }
+    }
+
+    /// The `count` groups with the most CPU in a window `windowSeconds` long (nil:
+    /// the longest kept), largest first; groups that used none are left out.
+    public func top(_ count: Int, windowSeconds: Double? = nil) -> [Group] {
+        let windowSeconds = windowSeconds ?? self.windowSeconds
+        let covered = coveredSeconds(windowSeconds: windowSeconds)
+        guard covered > 0, let baseline = baseline(windowSeconds: windowSeconds) else { return [] }
         var used: [String: Double] = [:]
         for (identity, process) in processes {
             guard let last = process.last else { continue }
