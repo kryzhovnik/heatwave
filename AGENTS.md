@@ -35,15 +35,18 @@ with `scripts/crashloop.json5`, which adds bash to `loop.parents` (only listed r
 count) and shortens the sustain period. That loop has no action: only a simulator's
 `launchd_sim` has one (Shut Down); `launchd` and other parents get none.
 `heatwave-probe --act-on-loop` performs the first crash loop's action once.
-`scripts/acceptance.json5` (sustain 60 s) is for the acceptance run on the broken
-simulator, whose loop sits near the 30% threshold and can take long to hold for 180 s.
+The crash-loop rule averages restarts and CPU over `loop.sustain_seconds` (180); with
+the defaults the broken simulator's PosterBoard loop fires 2.5–4 min after boot.
+`scripts/acceptance.json5` (sustain 60 s) makes it fire sooner for a quick check.
 A problem clears only after its condition has failed for `episode.clear_seconds` (60),
 or at once when its process (the heavy process, the loop's respawner) is gone; the
 probe prints the rules' raw result without this hold. The app logs its own CPU once a
 minute (category `Sampler`); the popover footer shows the last minute's average.
 
 While a simulator boots, `sysctl(KERN_PROC_ALL)` (and `/bin/ps`) can block for 10–75 s, so
-samples have gaps; the rules treat a gap of more than three intervals as missing data.
+samples have gaps; the rules treat a gap of more than three intervals as missing data:
+they average over the sampled part of their period and judge only when at least 80% of
+it is sampled.
 
 Heavy commands (`xcodebuild`, a full `swift test`) go through `bin/heavy check -- …`,
 the machine-wide queue; run them in the background when the queue may wait.

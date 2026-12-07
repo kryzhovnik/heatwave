@@ -49,8 +49,11 @@ public enum Rules {
     /// reading), so the average weights each reading by its interval: a root process
     /// read every ps interval and an own process read every tick get the same rule.
     /// A single dip (CPU contention on a hot Mac) lowers the average a little instead
-    /// of restarting a count; the problem clears when the average drops below. A gap
-    /// between samples in the window (`hasGap`) is missing data: no problem.
+    /// of restarting a count; the problem clears when the average drops below.
+    ///
+    /// A gap between samples (`Coverage`) is missing data: the average is over the
+    /// covered part of the window, and the rule judges only when at least
+    /// `minimumCoverage` of the window is covered.
     static func heavy(
         _ history: ProcessHistory, latest: Snapshot, config: Config, ignored: Set<String>,
         now: Double, userID: UInt32
@@ -58,13 +61,13 @@ public enum Rules {
         let threshold = config.heavy.cpuPercent
         let window = config.heavy.minutes * 60
         let freshness = config.ps.intervalSeconds + 2 * config.sample.intervalSeconds
-        let span = history.snapshots.drop { $0.time < now - window - freshness }
-        guard !hasGap(span, config: config) else { return [] }
+        let coverage = Coverage(history.snapshots, from: now - window - freshness, config: config)
+        guard coverage.seconds(from: now - window, to: now) >= minimumCoverage * window else { return [] }
         var problems: [Problem] = []
         for process in latest.processes where !ignored.contains(process.name) {
             guard let series = history.cpuSeries[process.identity], let last = series.last,
                   now - last.time <= freshness,
-                  let average = average(series, over: window, endingAt: last.time),
+                  let average = average(series, over: window, endingAt: last.time, coverage: coverage),
                   average >= threshold else { continue }
             let identity = process.identity
             problems.append(Problem(
@@ -79,152 +82,197 @@ public enum Rules {
         return problems
     }
 
-    /// Average CPU over `(end - window, end]`, each reading weighted by the part of
-    /// its interval (from the previous reading) inside the window; nil when the
-    /// readings do not reach back to the window's start.
-    static func average(_ series: [ProcessHistory.CPUPoint], over window: Double, endingAt end: Double) -> Double? {
+    /// Average CPU over the covered part of `(end - window, end]`, each reading
+    /// weighted by the covered part of its interval (from the previous reading) inside
+    /// the window; nil when the readings do not reach back to the window's start or
+    /// less than `minimumCoverage` of the window is covered.
+    static func average(
+        _ series: [ProcessHistory.CPUPoint], over window: Double, endingAt end: Double, coverage: Coverage
+    ) -> Double? {
         let start = end - window
         guard let first = series.first, first.time <= start else { return nil }
+        let covered = coverage.seconds(from: start, to: end)
+        guard window > 0, covered >= minimumCoverage * window else { return nil }
         var weighted = 0.0
         var previous = first.time
         for point in series.dropFirst() {
-            let covered = point.time - max(previous, start)
-            if covered > 0 { weighted += point.percent * covered }
+            if point.time > start {
+                weighted += point.percent * coverage.seconds(from: max(previous, start), to: point.time)
+            }
             previous = point.time
         }
-        return window > 0 ? weighted / window : nil
+        return weighted / covered
     }
 
     // MARK: - Rule 3: crash loop
 
     /// Processes with one executable under one respawner (a parent named in
-    /// `loop.parents`, identified by pid + start time) that started at least
-    /// `loop.min_pids` times within `loop.window_seconds` and together used at least
-    /// `loop.cpu_percent` of one core over that window, on every sample of the last
-    /// `loop.sustain_seconds`. Churn alone is not a problem: a healthy simulator
-    /// restarts `SetStoreUpdateService` often at low CPU; and a booting simulator
-    /// restarts some extensions for a minute or two, which the sustain period skips.
+    /// `loop.parents`, identified by pid + start time) that, on average over the last
+    /// `loop.sustain_seconds` (at least one `loop.window_seconds`), started at least
+    /// `loop.min_pids` times per `loop.window_seconds` and together used at least
+    /// `loop.cpu_percent` of one core. Churn alone is not a problem: a healthy
+    /// simulator restarts `SetStoreUpdateService` often at low CPU; and a booting
+    /// simulator restarts some extensions for a minute or two, which the long average
+    /// smooths away. An average, not "on every sample": PosterBoard on the broken
+    /// simulator runs at 34–44% CPU, near the threshold, and one dip must not restart
+    /// the count.
     ///
-    /// "Started" is the start time (wall clock) inside the window, so long-running
-    /// processes seen for the first time are not new. A process's CPU in the window
-    /// is its cumulative CPU at its last reading (it started inside the window);
+    /// "Started" is the start time (wall clock) inside the period, so long-running
+    /// processes seen for the first time are not new. A process's CPU is its
+    /// cumulative CPU at its last reading (it started inside the period);
     /// `Snapshot.exited` adds the simulator children that lived between two ticks.
-    /// A gap between samples (`hasGap`) is missing data: the condition does not hold
-    /// across it.
+    /// A gap between samples (`Coverage`) is missing data: only processes started in
+    /// the covered part count, the averages divide by the covered seconds, and the
+    /// rule judges only when at least `minimumCoverage` of the period is covered.
     ///
     /// The action targets the respawner: a simulator's `launchd_sim` is shut down;
     /// `launchd` has no action.
     static func crashLoop(
         _ history: ProcessHistory, latest: Snapshot, config: Config, ignored: Set<String>
     ) -> [Problem] {
-        let window = config.loop.windowSeconds
-        let sustain = config.loop.sustainSeconds
-        let respawners = Set(config.loop.parents)
-        let snapshots = history.snapshots
-        guard let firstIndex = snapshots.firstIndex(where: { $0.time >= latest.time - sustain - window }),
-              let sustainStart = snapshots.firstIndex(where: { $0.time >= latest.time - sustain }),
-              snapshots[firstIndex].time <= latest.time - sustain || sustain == 0,
-              !hasGap(snapshots[sustainStart...], config: config) else { return [] }
-        let earliestStart = UInt64(max(0, (latest.date.timeIntervalSince1970 - sustain - window) * 1e6))
+        let simulators = Dictionary(latest.simulators.map { ($0.launchd, $0) }) { first, _ in first }
+        return loopAverages(history, latest: latest, config: config, ignored: ignored).compactMap { group in
+            guard group.startsPerWindow >= Double(config.loop.minPids),
+                  group.cpuPercent >= config.loop.cpuPercent else { return nil }
+            let name = group.newest.name
+            let device = simulators[group.key.parent]
+            return Problem(
+                key: "loop:\(group.key.parent.pid):\(group.key.parent.startMicros):\(group.key.executable)",
+                kind: .loop, level: .critical, title: "Crash loop: \(name)",
+                detail: device.map { "\($0.displayName) simulator · \(percent(group.cpuPercent)) CPU" }
+                    ?? "Restarted by \(group.parent.name) · \(percent(group.cpuPercent)) CPU",
+                culprit: Problem.Culprit(identity: group.newest.identity, name: name, cpuPercent: group.cpuPercent),
+                action: device.map { .stop(.simulator($0)) },
+                subject: group.key.parent
+            )
+        }
+    }
 
-        // Only a respawner alive now can hold now, and one alive now that started
-        // before a sample was alive at that sample. So the respawners come from the
+    /// The averages of every group with a process started in the covered part of the
+    /// period; empty while less than `minimumCoverage` of the period is covered.
+    static func loopAverages(
+        _ history: ProcessHistory, latest: Snapshot, config: Config, ignored: Set<String>
+    ) -> [LoopAverage] {
+        let window = config.loop.windowSeconds
+        let period = max(config.loop.sustainSeconds, window)
+        let respawners = Set(config.loop.parents)
+        let coverage = Coverage(history.snapshots, from: latest.time - period, config: config)
+        let covered = coverage.seconds(from: latest.time - period, to: latest.time)
+        guard covered >= minimumCoverage * period, let earliest = coverage.segments.first?.startMicros else { return [] }
+
+        // Only a respawner alive now can loop now, and one alive now that started
+        // before a child was alive at its start. So the respawners come from the
         // latest snapshot alone, and a child counts for its parent pid when the parent
         // is not younger than the child (an older process may have had the pid).
-        // This keeps the scan of the history to integer compares: it runs every tick.
         var parents: [Int32: ProcessSample] = [:]
         for process in latest.processes where respawners.contains(process.name) {
             parents[process.pid] = parents[process.pid] ?? process
         }
         guard !parents.isEmpty else { return [] }
 
-        struct Key: Hashable {
-            var parent: ProcessIdentity
-            var executable: String
+        // Each child's largest cumulative CPU, and the newest child, per group. The
+        // integer compare on the start time comes first: this runs every tick.
+        var cpu: [LoopKey: [ProcessIdentity: Double]] = [:]
+        var newest: [LoopKey: ProcessSample] = [:]
+        func consider(_ process: ProcessSample) {
+            guard process.startMicros > earliest, let parent = parents[process.ppid],
+                  parent.startMicros <= process.startMicros, coverage.contains(micros: process.startMicros),
+                  !ignored.contains(process.name) else { return }
+            let key = LoopKey(parent: parent.identity, executable: process.executable)
+            cpu[key, default: [:]][process.identity] = max(cpu[key]?[process.identity] ?? 0, process.cpuSeconds ?? 0)
+            if process.startMicros >= newest[key]?.startMicros ?? 0 { newest[key] = process }
         }
-        /// One reading of a process that started recently under a respawner.
-        struct Observation {
-            var key: Key
-            var process: ProcessSample
-        }
-        // The candidates once, by sample: then the condition at each sample is cheap.
-        let span = snapshots[firstIndex...]
-        var observations: [[Observation]] = []
-        observations.reserveCapacity(span.count)
-        for snapshot in span {
-            var found: [Observation] = []
-            func consider(_ process: ProcessSample) {
-                guard process.startMicros >= earliestStart, let parent = parents[process.ppid],
-                      parent.startMicros <= process.startMicros, !ignored.contains(process.name) else { return }
-                found.append(Observation(
-                    key: Key(parent: parent.identity, executable: process.executable), process: process
-                ))
-            }
+        for snapshot in history.snapshots.reversed() {
+            guard snapshot.time > latest.time - period - 3 * config.sample.intervalSeconds else { break }
             for process in snapshot.processes { consider(process) }
             for process in snapshot.exited { consider(process) }
-            observations.append(found)
         }
-
-        /// The groups whose condition holds at the sample at `index` (of `snapshots`),
-        /// with their CPU percent and newest process.
-        func holding(at index: Int) -> [Key: (cpu: Double, newest: ProcessSample)] {
-            let snapshot = snapshots[index]
-            let windowStart = UInt64(max(0, (snapshot.date.timeIntervalSince1970 - window) * 1e6))
-            let sampleMicros = UInt64(max(0, snapshot.date.timeIntervalSince1970 * 1e6))
-            var cpu: [Key: [ProcessIdentity: Double]] = [:]
-            var newest: [Key: ProcessSample] = [:]
-            var earlier = index
-            while earlier >= firstIndex, snapshots[earlier].time >= snapshot.time - window {
-                for observation in observations[earlier - firstIndex]
-                where observation.process.startMicros >= windowStart && observation.key.parent.startMicros <= sampleMicros {
-                    let process = observation.process
-                    cpu[observation.key, default: [:]][process.identity] = max(
-                        cpu[observation.key]?[process.identity] ?? 0, process.cpuSeconds ?? 0
-                    )
-                    if process.startMicros >= newest[observation.key]?.startMicros ?? 0 { newest[observation.key] = process }
-                }
-                earlier -= 1
+        return cpu.compactMap { key, processes in
+            newest[key].map { culprit in
+                LoopAverage(
+                    key: key, parent: parents[key.parent.pid]!, newest: culprit,
+                    startsPerWindow: Double(processes.count) / covered * window,
+                    cpuPercent: processes.values.reduce(0, +) / covered * 100
+                )
             }
-            var result: [Key: (cpu: Double, newest: ProcessSample)] = [:]
-            for (key, processes) in cpu where processes.count >= config.loop.minPids {
-                let percent = processes.values.reduce(0, +) / window * 100
-                if percent >= config.loop.cpuPercent { result[key] = (percent, newest[key]!) }
-            }
-            return result
-        }
-
-        // Holds now, then on every earlier sample of the sustain period.
-        var current = holding(at: snapshots.count - 1)
-        for index in stride(from: snapshots.count - 2, through: sustainStart, by: -1) where !current.isEmpty {
-            let earlier = holding(at: index)
-            current = current.filter { earlier[$0.key] != nil }
-        }
-
-        let simulators = Dictionary(latest.simulators.map { ($0.launchd, $0) }) { first, _ in first }
-        return current.map { key, value in
-            let name = value.newest.name
-            let parentName = parents[key.parent.pid]?.name ?? "launchd"
-            let device = simulators[key.parent]
-            return Problem(
-                key: "loop:\(key.parent.pid):\(key.parent.startMicros):\(key.executable)", kind: .loop,
-                level: .critical, title: "Crash loop: \(name)",
-                detail: device.map { "\($0.displayName) simulator · \(percent(value.cpu)) CPU" }
-                    ?? "Restarted by \(parentName) · \(percent(value.cpu)) CPU",
-                culprit: Problem.Culprit(identity: value.newest.identity, name: name, cpuPercent: value.cpu),
-                action: device.map { .stop(.simulator($0)) },
-                subject: key.parent
-            )
         }
     }
 
-    // MARK: - Gaps
+    /// One executable under one respawner.
+    struct LoopKey: Hashable {
+        var parent: ProcessIdentity
+        var executable: String
+    }
 
-    /// Whether two consecutive samples are more than three intervals apart: the
-    /// sampler was blocked (`sysctl` stalls while a simulator boots), and the rules
-    /// treat the time between as missing data rather than as a quiet period.
-    static func hasGap(_ snapshots: ArraySlice<Snapshot>, config: Config) -> Bool {
-        let limit = 3 * config.sample.intervalSeconds
-        return zip(snapshots, snapshots.dropFirst()).contains { $1.time - $0.time > limit }
+    /// A group's averages over the crash-loop period.
+    struct LoopAverage {
+        var key: LoopKey
+        var parent: ProcessSample
+        /// The group's most recently started process.
+        var newest: ProcessSample
+        /// New processes per `loop.window_seconds`.
+        var startsPerWindow: Double
+        /// CPU of all of them together, percent of one core.
+        var cpuPercent: Double
+    }
+
+    // MARK: - Coverage
+
+    /// The share of a rule's period that must be covered by samples before the rule
+    /// judges it.
+    static let minimumCoverage = 0.8
+
+    /// The time the sampler watched: the stretches between consecutive samples that
+    /// are at most three intervals apart. A longer step means the sampler was blocked
+    /// (`sysctl` stalls for up to 75 s while a simulator boots) or the Mac slept, and
+    /// the rules treat the time between as missing data rather than as a quiet period.
+    /// Time before the first sample is missing too.
+    struct Coverage {
+        struct Segment: Equatable {
+            /// Monotonic seconds, as `Snapshot.time`: `(start, end]`.
+            var start: Double
+            var end: Double
+            /// The same stretch in wall-clock microseconds, for process start times.
+            var startMicros: UInt64
+            var endMicros: UInt64
+        }
+
+        /// Oldest first, clipped to start at `from`.
+        var segments: [Segment] = []
+
+        init(_ snapshots: [Snapshot], from start: Double, config: Config) {
+            let limit = 3 * config.sample.intervalSeconds
+            guard let first = snapshots.lastIndex(where: { $0.time <= start }) ?? snapshots.indices.first else { return }
+            for (a, b) in zip(snapshots[first...], snapshots[first...].dropFirst()) {
+                let wall = b.date.timeIntervalSince(a.date)
+                guard b.time > start, b.time - a.time <= limit, wall <= limit else { continue }
+                let from = max(a.time, start)
+                let fromDate = a.date.timeIntervalSince1970 + (from - a.time)
+                let segment = Segment(
+                    start: from, end: b.time,
+                    startMicros: Self.micros(fromDate), endMicros: Self.micros(b.date.timeIntervalSince1970)
+                )
+                // Adjacent stretches merge, so a steady sampler gives one segment.
+                if let last = segments.last, last.end == segment.start, last.endMicros == segment.startMicros {
+                    segments[segments.count - 1].end = segment.end
+                    segments[segments.count - 1].endMicros = segment.endMicros
+                } else {
+                    segments.append(segment)
+                }
+            }
+        }
+
+        /// Covered seconds of `(from, to]`.
+        func seconds(from: Double, to: Double) -> Double {
+            segments.reduce(0) { sum, segment in sum + max(0, min(segment.end, to) - max(segment.start, from)) }
+        }
+
+        /// Whether a wall-clock moment (a process start) falls in a covered stretch.
+        func contains(micros: UInt64) -> Bool {
+            segments.contains { $0.startMicros < micros && micros <= $0.endMicros }
+        }
+
+        private static func micros(_ seconds: Double) -> UInt64 { UInt64(max(0, seconds * 1e6)) }
     }
 
     // MARK: - Formatting

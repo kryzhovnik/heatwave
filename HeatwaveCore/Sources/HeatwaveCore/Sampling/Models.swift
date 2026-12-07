@@ -48,6 +48,10 @@ public struct ProcessReading: Sendable, Equatable {
     /// Physical footprint (rusage) or resident size (ps), bytes.
     public var memoryBytes: UInt64?
     public var cpuSource: CPUSource?
+    /// rusage could read the process but skipped it this time: it was quiet. No CPU
+    /// now (ps does not fill it in either); the next read covers the time between.
+    /// The memory is from the last read.
+    public var cpuDeferred = false
 
     public init(
         pid: Int32, ppid: Int32, uid: UInt32, name: String, path: String? = nil,
@@ -228,7 +232,7 @@ public struct MemoryTotals: Codable, Sendable, Equatable {
     }
 }
 
-/// A row of `/bin/ps -axo pid=,ppid=,rss=,time=,comm=`.
+/// A row of `/bin/ps -o pid=,ppid=,rss=,time=,comm=`.
 public struct PsRow: Sendable, Equatable {
     public var pid: Int32
     public var ppid: Int32

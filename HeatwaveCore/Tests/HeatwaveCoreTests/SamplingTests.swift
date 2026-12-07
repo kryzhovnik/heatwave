@@ -213,8 +213,10 @@ private struct FakeLibproc: LibprocReader {
 private final class FakePs: PsReader, @unchecked Sendable {
     var rows: [PsRow] = []
     var calls = 0
-    func read() throws -> [PsRow] {
+    var users: Set<UInt32> = []
+    func read(users: Set<UInt32>) throws -> [PsRow] {
         calls += 1
+        self.users = users
         return rows
     }
 }
@@ -431,5 +433,100 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
         _ = cost.recent(seconds: 60, now: cost.startTime + 10)
         let reading = cost.recent(seconds: 60, now: cost.startTime + 20)
         #expect(reading?.elapsedSeconds == 20)
+    }
+}
+
+// MARK: - Reading less: quiet processes and ps by user
+
+@Suite struct QuietProcessTests {
+    func spawn(_ path: String, _ arguments: [String] = []) throws -> Process {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        try process.run()
+        return process
+    }
+
+    @Test func aQuietProcessIsReadOnOneCallInFive() throws {
+        let sleeper = try spawn("/bin/sleep", ["30"])
+        defer { sleeper.terminate() }
+        let busy = try spawn("/usr/bin/yes")
+        defer { busy.terminate() }
+        Thread.sleep(forTimeInterval: 0.3)  // past exec and start-up
+        let reader = SystemLibprocReader()
+        var deferred: [Int] = []
+        for call in 1...12 {
+            let readings = reader.readProcesses()
+            let quiet = try #require(readings.first { $0.pid == sleeper.processIdentifier })
+            let yes = try #require(readings.first { $0.pid == busy.processIdentifier })
+            #expect(!yes.cpuDeferred && yes.cpuNanos != nil)
+            if quiet.cpuDeferred {
+                deferred.append(call)
+                #expect(quiet.cpuNanos == nil && quiet.cpuSource == nil)
+                #expect(quiet.memoryBytes != nil)  // from the last read
+            } else {
+                #expect(quiet.cpuNanos != nil)
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        // Read on the first two calls (the first read cannot judge), then on the
+        // calls whose number plus the pid is a multiple of five.
+        let pid = Int(sleeper.processIdentifier)
+        #expect(deferred == (3...12).filter { ($0 + pid) % 5 != 0 })
+        // The fast poll of a simulator's children reads every child.
+        let child = try #require(reader.readChildren(of: [getpid()]).first { $0.pid == sleeper.processIdentifier })
+        #expect(child.cpuNanos != nil && !child.cpuDeferred)
+    }
+
+    @Test func aDeferredReadKeepsTheCounterForTheNextRead() {
+        var history = ProcessHistory(windowSeconds: 60)
+        var own = ProcessReading(pid: 10, ppid: 1, uid: 501, name: "idle", startMicros: 5, cpuNanos: 0, memoryBytes: 7, cpuSource: .rusage)
+        history.record([own], host: nil, memory: memory, thermal: .nominal, psRan: false, time: 0, date: Date())
+        var skipped = own
+        skipped.cpuNanos = nil
+        skipped.cpuSource = nil
+        skipped.cpuDeferred = true
+        let between = history.record([skipped], host: nil, memory: memory, thermal: .nominal, psRan: false, time: 2, date: Date())
+        #expect(between.processes[0].cpuPercent == nil)
+        #expect(between.processes[0].memoryBytes == 7)
+        own.cpuNanos = 1_000_000_000
+        let read = history.record([own], host: nil, memory: memory, thermal: .nominal, psRan: false, time: 4, date: Date())
+        // 1 s of CPU over the 4 s since the last read.
+        #expect(read.processes[0].cpuPercent == 25)
+    }
+}
+
+@Suite struct PsByUserTests {
+    fileprivate let ps = FakePs()
+
+    @Test func psReadsOnlyTheUsersRusageCouldNot() {
+        var skipped = ProcessReading(pid: 11, ppid: 1, uid: 501, name: "idle", startMicros: 5, memoryBytes: 7)
+        skipped.cpuDeferred = true
+        let readings = [
+            ProcessReading(pid: 10, ppid: 1, uid: 501, name: "own", startMicros: 5, cpuNanos: 1, cpuSource: .rusage),
+            skipped,
+            ProcessReading(pid: 20, ppid: 1, uid: 0, name: "rootd", startMicros: 6),
+            ProcessReading(pid: 30, ppid: 1, uid: 262, name: "windowd", startMicros: 6),
+        ]
+        ps.rows = [
+            PsRow(pid: 11, ppid: 1, rssBytes: 9, cpuNanos: 5, command: "idle"),
+            PsRow(pid: 20, ppid: 1, rssBytes: 9, cpuNanos: 5, command: "rootd"),
+        ]
+        var collector = SnapshotCollector(
+            libproc: FakeLibproc(readings: readings), ps: ps, hostCPU: FakeHost(), memory: FakeMemory(), thermal: FakeThermal()
+        )
+        let snapshot = collector.tick(time: 0, date: Date(timeIntervalSince1970: 10))
+        #expect(ps.users == [0, 262])
+        // The skipped own process keeps rusage's counter: ps does not fill it.
+        #expect(snapshot.processes[1].cpuSource == nil && snapshot.processes[1].memoryBytes == 7)
+        #expect(snapshot.processes[2].cpuSource == .ps)
+    }
+
+    @Test func systemPsListsTheGivenUsersOnly() throws {
+        let rows = try SystemPsReader().read(users: [0])
+        #expect(rows.contains { $0.pid == 1 })
+        #expect(!rows.contains { $0.pid == getpid() })
+        #expect(try SystemPsReader().read(users: []).isEmpty)
     }
 }

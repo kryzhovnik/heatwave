@@ -92,7 +92,8 @@ public struct SnapshotCollector: Sendable {
         if shouldRunPs(thermal: thermalState, time: time) {
             lastPsTime = time
             do {
-                let rows = try ps.read()
+                let users = Set(readings.lazy.filter { $0.cpuNanos == nil && !$0.cpuDeferred }.map(\.uid))
+                let rows = try ps.read(users: users)
                 Self.merge(rows, into: &readings, wallMicros: UInt64(date.timeIntervalSince1970 * 1e6))
                 psError = nil
             } catch {
@@ -147,14 +148,15 @@ public struct SnapshotCollector: Sendable {
     }
 
     /// Fills CPU (and memory, when rusage gave none) from ps rows into readings that
-    /// rusage could not read. Rows match by pid and ppid; a pid libproc did not list
-    /// (started between the two scans) is skipped.
+    /// rusage could not read; not into the ones it skipped (`cpuDeferred`), whose
+    /// counter must stay rusage's. Rows match by pid and ppid; a pid libproc did not
+    /// list (started between the two scans) is skipped.
     static func merge(_ rows: [PsRow], into readings: inout [ProcessReading], wallMicros: UInt64) {
         let byPID = Dictionary(rows.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
         for index in readings.indices {
             guard let row = byPID[readings[index].pid], row.ppid == readings[index].ppid else { continue }
             if readings[index].memoryBytes == nil { readings[index].memoryBytes = row.rssBytes }
-            guard readings[index].cpuNanos == nil else { continue }
+            guard readings[index].cpuNanos == nil, !readings[index].cpuDeferred else { continue }
             readings[index].cpuNanos = row.cpuNanos
             readings[index].cpuSource = .ps
             if wallMicros > readings[index].startMicros {
