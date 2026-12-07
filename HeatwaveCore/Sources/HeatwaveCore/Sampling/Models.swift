@@ -48,6 +48,10 @@ public struct ProcessReading: Sendable, Equatable {
     /// Physical footprint (rusage) or resident size (ps), bytes.
     public var memoryBytes: UInt64?
     public var cpuSource: CPUSource?
+    /// rusage could read the process but skipped it this time: it was quiet. No CPU
+    /// now (ps does not fill it in either); the next read covers the time between.
+    /// The memory is from the last read.
+    public var cpuDeferred = false
 
     public init(
         pid: Int32, ppid: Int32, uid: UInt32, name: String, path: String? = nil,

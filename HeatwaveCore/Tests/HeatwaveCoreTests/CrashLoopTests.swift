@@ -303,7 +303,7 @@ private final class FakeSimctl: SimulatorReader, @unchecked Sendable {
     }
 }
 
-private struct NoPs: PsReader { func read() throws -> [PsRow] { [] } }
+private struct NoPs: PsReader { func read(users: Set<UInt32>) throws -> [PsRow] { [] } }
 private struct NoHost: HostCPUReader { func read() -> HostCPUTicks? { nil } }
 private struct NoMemory: MemoryReader { func read() -> MemoryTotals { MemoryTotals(usedBytes: 0, totalBytes: 0) } }
 private struct Nominal: ThermalReader { func read() -> ThermalState { .nominal } }

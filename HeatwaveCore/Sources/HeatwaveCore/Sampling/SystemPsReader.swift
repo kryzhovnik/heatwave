@@ -1,7 +1,9 @@
 import Foundation
 
-/// Runs `/bin/ps -axo pid=,ppid=,rss=,time=,comm=` (setuid root, so it sees root
-/// processes). The caller runs it only on demand; its cost is the child's, not ours.
+/// Runs `/bin/ps -o pid=,ppid=,rss=,time=,comm= -u UIDS` (setuid root, so it sees
+/// root processes). The caller runs it only on demand, for the users whose
+/// processes rusage cannot read; its cost is the child's, not ours. Listing those
+/// users halves its time against `-ax`: the user's own processes are two thirds of all.
 public struct SystemPsReader: PsReader {
     public struct Failure: Error, CustomStringConvertible {
         public var description: String
@@ -9,10 +11,11 @@ public struct SystemPsReader: PsReader {
 
     public init() {}
 
-    public func read() throws -> [PsRow] {
+    public func read(users: Set<UInt32>) throws -> [PsRow] {
+        guard !users.isEmpty else { return [] }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-axo", "pid=,ppid=,rss=,time=,comm="]
+        process.arguments = ["-o", "pid=,ppid=,rss=,time=,comm=", "-u", users.sorted().map(String.init).joined(separator: ",")]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice

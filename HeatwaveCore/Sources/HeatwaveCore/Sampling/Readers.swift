@@ -15,7 +15,8 @@ public protocol LibprocReader: Sendable {
 }
 
 public protocol PsReader: Sendable {
-    func read() throws -> [PsRow]
+    /// The processes whose effective user is one of `users`.
+    func read(users: Set<UInt32>) throws -> [PsRow]
 }
 
 public protocol HostCPUReader: Sendable {

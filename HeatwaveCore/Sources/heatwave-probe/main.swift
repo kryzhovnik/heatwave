@@ -10,6 +10,8 @@ import HeatwaveCore
 //   heatwave-probe --seconds N           stop after N seconds
 //   heatwave-probe --record FILE --seconds N   also write every snapshot as JSON
 //   heatwave-probe --act-on-loop         perform the action of the first crash loop that fires, once
+//   heatwave-probe --quiet               print only when the problems change, and the probe's own CPU
+//                                        once a minute (for measuring the sampler's cost)
 //
 // While a simulator runs, its children are polled every sample.sim_interval_seconds
 // between samples, as in the app.
@@ -23,6 +25,7 @@ struct Options {
     var configPath: String?
     var psEveryTick = false
     var actOnLoop = false
+    var quiet = false
 }
 
 func parseOptions() -> Options {
@@ -37,6 +40,7 @@ func parseOptions() -> Options {
         case "--once": options.once = true
         case "--ps-every-tick": options.psEveryTick = true
         case "--act-on-loop": options.actOnLoop = true
+        case "--quiet": options.quiet = true
         case "--config": options.configPath = value(argument)
         case "--seconds":
             guard let seconds = Double(value(argument)), seconds > 0 else { fail("--seconds needs a positive number") }
@@ -138,12 +142,29 @@ let userID = getuid()
     return (snapshot, problems)
 }
 
+/// `--quiet`: the problems when they change, the probe's own CPU once a minute.
+var lastProblems: [String]?
+var lastSelfLine = MonotonicClock.now()
+@MainActor func printQuietly(_ snapshot: Snapshot, problems: [Problem]) {
+    let time = timeFormat.string(from: snapshot.date)
+    let titles = problems.map { "\($0.level)  \($0.title) · \($0.detail)" }
+    if titles.map({ $0.prefix { $0 != "·" } }) != lastProblems?.map({ $0.prefix { $0 != "·" } }) {
+        print("\(time)  problems: \(titles.isEmpty ? "none" : titles.joined(separator: "; "))")
+    }
+    lastProblems = titles
+    if snapshot.time - lastSelfLine >= 60 {
+        lastSelfLine = snapshot.time
+        print("\(time)  processes \(snapshot.processes.count)  simulators \(snapshot.simulators.count)  \(selfCost.line())")
+    }
+    fflush(stdout)
+}
+
 let start = MonotonicClock.now()
 var next = start
 let (first, firstProblems) = tick()
 recorded.append(first)
 selfCost = SelfCost()
-if !options.once { printSnapshot(first, problems: firstProblems, selfCost: selfCost, psError: collector.psError) }
+if !options.once, !options.quiet { printSnapshot(first, problems: firstProblems, selfCost: selfCost, psError: collector.psError) }
 
 var acted = false
 
@@ -174,7 +195,11 @@ while true {
     if wait > 0 { Thread.sleep(forTimeInterval: wait) }
     let (snapshot, problems) = tick()
     recorded.append(snapshot)
-    printSnapshot(snapshot, problems: problems, selfCost: selfCost, psError: collector.psError)
+    if options.quiet {
+        printQuietly(snapshot, problems: problems)
+    } else {
+        printSnapshot(snapshot, problems: problems, selfCost: selfCost, psError: collector.psError)
+    }
     act(on: problems)
     if options.once { break }
     if let seconds = options.seconds, snapshot.time - start >= seconds { break }

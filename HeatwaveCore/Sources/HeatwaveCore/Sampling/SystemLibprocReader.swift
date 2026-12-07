@@ -10,29 +10,54 @@ import Synchronization
 ///   the user's own processes (EPERM for root and other users), so it is called
 ///   only for processes with our uid.
 /// - `proc_pidpath` gives the path and the name; read once per process and cached.
+/// - A quiet process (less than `quietPercent` of a core since its previous read) is
+///   read on one call of `readProcesses` in `quietReadEvery` (by pid, so the reads
+///   spread over the calls): most of the user's ~450 processes sleep, and rusage on
+///   all of them every tick was the larger part of the sampler's own CPU. The other
+///   calls return its reading with `cpuDeferred` set and no CPU; the history keeps its
+///   counter, so the next read gives the CPU over the whole time between. A process
+///   that wakes up is seen at most `quietReadEvery` ticks late.
 public final class SystemLibprocReader: LibprocReader {
     private let timebase: MachTimebase
-    private let names = Mutex<[ProcessIdentity: Name]>([:])
+    private let quietPercent: Double
+    private let quietReadEvery: Int
+    private let state = Mutex(State())
 
-    private struct Name: Sendable {
+    private struct State: Sendable {
+        var entries: [ProcessIdentity: Entry] = [:]
+        var calls = 0
+    }
+
+    private struct Entry: Sendable {
         var name: String
         var path: String?
         /// The 16-char `comm` the entry was read with: `exec` keeps pid and start
         /// time but changes `comm`, so a changed `comm` means the path is stale.
         var comm: String
+        /// The last rusage read: CPU and footprint, and when (mach ticks).
+        var cpuNanos: UInt64?
+        var memoryBytes: UInt64?
+        var readTicks: UInt64 = 0
+        var quiet = false
     }
 
-    public init(timebase: MachTimebase = .current) {
+    /// `quietReadEvery` 1 reads every process on every call.
+    public init(timebase: MachTimebase = .current, quietPercent: Double = 0.5, quietReadEvery: Int = 5) {
         self.timebase = timebase
+        self.quietPercent = quietPercent
+        self.quietReadEvery = max(1, quietReadEvery)
     }
 
     public func readProcesses() -> [ProcessReading] {
         let processes = Self.allProcesses()
-        let known = names.withLock { $0 }
-        var seen: [ProcessIdentity: Name] = [:]
+        let (known, call) = state.withLock { state in
+            state.calls += 1
+            return (state.entries, state.calls)
+        }
+        var seen: [ProcessIdentity: Entry] = [:]
         seen.reserveCapacity(processes.count)
-        let readings = read(processes, known: known, seen: &seen)
-        names.withLock { $0 = seen }
+        let readings = read(processes, known: known, seen: &seen, call: call)
+        state.withLock { $0.entries = seen }
         return readings
     }
 
@@ -41,16 +66,19 @@ public final class SystemLibprocReader: LibprocReader {
     /// `sysctl(KERN_PROC…)` can block for 30–75 s while a simulator boots.
     public func readChildren(of parents: Set<Int32>) -> [ProcessReading] {
         let processes = Self.allProcesses().filter { parents.contains($0.kp_eproc.e_ppid) }
-        let known = names.withLock { $0 }
-        var seen: [ProcessIdentity: Name] = [:]
-        let readings = read(processes, known: known, seen: &seen)
+        let known = state.withLock { $0.entries }
+        var seen: [ProcessIdentity: Entry] = [:]
+        // Every child is read: the crash-loop rule needs each one's CPU.
+        let readings = read(processes, known: known, seen: &seen, call: nil)
         // Added to the cache, not replacing it: the next full read prunes it.
-        names.withLock { $0.merge(seen) { _, new in new } }
+        state.withLock { $0.entries.merge(seen) { _, new in new } }
         return readings
     }
 
+    /// `call` is the number of the `readProcesses` call, which picks the quiet
+    /// processes due for a read; nil reads every process.
     private func read(
-        _ processes: [kinfo_proc], known: [ProcessIdentity: Name], seen: inout [ProcessIdentity: Name]
+        _ processes: [kinfo_proc], known: [ProcessIdentity: Entry], seen: inout [ProcessIdentity: Entry], call: Int?
     ) -> [ProcessReading] {
         let nowTicks = mach_absolute_time()
         let ownUID = getuid()
@@ -67,15 +95,25 @@ public final class SystemLibprocReader: LibprocReader {
             let comm = withUnsafeBytes(of: info.kp_proc.p_comm) { raw in
                 String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
             }
-            let name = known[identity].flatMap { $0.comm == comm ? $0 : nil } ?? Self.name(pid: pid, comm: comm)
-            seen[identity] = name
+            var entry = known[identity].flatMap { $0.comm == comm ? $0 : nil } ?? Self.entry(pid: pid, comm: comm)
             var reading = ProcessReading(
                 pid: pid, ppid: info.kp_eproc.e_ppid, uid: info.kp_eproc.e_ucred.cr_uid,
-                name: name.name, path: name.path, startMicros: identity.startMicros
+                name: entry.name, path: entry.path, startMicros: identity.startMicros
             )
-            if reading.uid == ownUID, !readUsage(into: &reading, nowTicks: nowTicks), errno == ESRCH {
-                continue  // exited during the scan
+            if reading.uid == ownUID {
+                if entry.quiet, let call, (call + Int(pid)) % quietReadEvery != 0 {
+                    reading.cpuDeferred = true
+                    reading.memoryBytes = entry.memoryBytes
+                } else if readUsage(into: &reading, nowTicks: nowTicks) {
+                    entry.quiet = isQuiet(previous: entry, cpuNanos: reading.cpuNanos!, nowTicks: nowTicks)
+                    entry.cpuNanos = reading.cpuNanos
+                    entry.memoryBytes = reading.memoryBytes
+                    entry.readTicks = nowTicks
+                } else if errno == ESRCH {
+                    continue  // exited during the scan
+                }
             }
+            seen[identity] = entry
             readings.append(reading)
         }
         return readings
@@ -115,6 +153,14 @@ public final class SystemLibprocReader: LibprocReader {
             index += 1
         }
         return arguments
+    }
+
+    /// Whether the process used less than `quietPercent` of a core since its
+    /// previous read; never on its first read.
+    private func isQuiet(previous: Entry, cpuNanos: UInt64, nowTicks: UInt64) -> Bool {
+        guard let before = previous.cpuNanos, cpuNanos >= before, nowTicks > previous.readTicks else { return false }
+        let elapsed = Double(timebase.nanoseconds(nowTicks - previous.readTicks))
+        return Double(cpuNanos - before) < elapsed * quietPercent / 100
     }
 
     private func readUsage(into reading: inout ProcessReading, nowTicks: UInt64) -> Bool {
@@ -164,13 +210,13 @@ public final class SystemLibprocReader: LibprocReader {
 
     /// The `proc_pidpath` basename (`comm` is cut at 16 characters); `comm` when the
     /// path is unreadable.
-    private static func name(pid: pid_t, comm: String) -> Name {
+    private static func entry(pid: pid_t, comm: String) -> Entry {
         var buffer = [CChar](repeating: 0, count: Int(4 * MAXPATHLEN))
         let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
         if length > 0 {
             let path = String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
-            return Name(name: displayName(path: path), path: path, comm: comm)
+            return Entry(name: displayName(path: path), path: path, comm: comm)
         }
-        return Name(name: comm, path: nil, comm: comm)
+        return Entry(name: comm, path: nil, comm: comm)
     }
 }
