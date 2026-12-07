@@ -4,10 +4,16 @@ import OSLog
 import SwiftUI
 
 /// Owns the menu bar item and its popover.
+///
+/// The popover is an `NSMenu` with one item that holds the SwiftUI content, as most
+/// menu bar apps have: on macOS 26 a menu gets the system's menu material, which
+/// stays readable over any window, while an `NSPopover`'s clear glass turns grey over
+/// a dark window and its text drops to about 3:1 (ticket 11).
 @MainActor
 final class StatusItemController: NSObject {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    private let popover = NSPopover()
+    private let menu = NSMenu()
+    private let contentItem = NSMenuItem()
     private let log = Logger(subsystem: "io.samsonov.Heatwave", category: "StatusItem")
     private var level: Level = .normal
     private var appearanceObservation: NSKeyValueObservation?
@@ -22,12 +28,11 @@ final class StatusItemController: NSObject {
         self.model = model
         self.openConfig = openConfig
         super.init()
-        popover.behavior = .transient
-        popover.delegate = self
+        menu.delegate = self
+        menu.addItem(contentItem)
+        statusItem.menu = menu
 
         if let button = statusItem.button {
-            button.target = self
-            button.action = #selector(togglePopover(_:))
             // The menu bar's appearance follows the wallpaper and can change at any
             // time; the colored glyph picks its palette variant from it.
             appearanceObservation = button.observe(\.effectiveAppearance) { [weak self] _, _ in
@@ -74,49 +79,54 @@ final class StatusItemController: NSObject {
     /// Shows the popover once the status bar has placed the item on screen.
     /// At launch the item's window has a zero frame for a short time and a
     /// popover shown then is refused or appears in the wrong place.
+    ///
+    /// Retries on a run loop timer, not the main queue: the menu's tracking loop
+    /// opened from inside a main-queue block would hold that queue, and with it every
+    /// main actor update, until the menu closes.
+    /// The first attempt waits too, so launch finishes before the menu opens.
     func showPopoverWhenPlaced(attempts: Int = 50) {
-        if let window = statusItem.button?.window, window.screen != nil, window.frame.minY > 0 {
-            showPopover()
-        } else if attempts > 0 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                self?.showPopoverWhenPlaced(attempts: attempts - 1)
+        guard attempts > 0 else { return }
+        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let window = self.statusItem.button?.window, window.screen != nil, window.frame.minY > 0 {
+                    self.showPopover()
+                } else {
+                    self.showPopoverWhenPlaced(attempts: attempts - 1)
+                }
             }
         }
     }
 
+    /// Opens the menu. It returns only after the menu closes: the menu tracks events
+    /// in a loop of its own, while the main queue keeps running.
     func showPopover() {
-        guard let button = statusItem.button else { return }
-        // The content exists only while the popover is shown: a SwiftUI view kept
-        // while closed still updates on every new state, which cost more CPU than
-        // the sampling itself.
-        let popover = popover
-        let openConfig = openConfig
-        let hosting = NSHostingController(rootView: PopoverView(model: model) {
-            popover.performClose(nil)
-            openConfig()
-        })
-        hosting.sizingOptions = [.preferredContentSize]
-        popover.contentViewController = hosting
-        NSApp.activate()
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        statusItem.button?.performClick(nil)
     }
 
-    @objc private func togglePopover(_ sender: Any?) {
-        if popover.isShown {
-            popover.performClose(sender)
-        } else {
-            showPopover()
-        }
+    private func close() {
+        menu.cancelTracking()
     }
 }
 
-extension StatusItemController: NSPopoverDelegate {
-    func popoverWillShow(_ notification: Notification) {
+extension StatusItemController: NSMenuDelegate {
+    func menuWillOpen(_ menu: NSMenu) {
+        // The content exists only while the menu is open: a SwiftUI view kept while
+        // closed still updates on every new state, which cost more CPU than the
+        // sampling itself.
+        let openConfig = openConfig
+        let view = NSHostingView(rootView: PopoverView(model: model) { [weak self] in
+            self?.close()
+            openConfig()
+        })
+        view.sizingOptions = [.intrinsicContentSize]
+        view.frame.size = view.fittingSize
+        contentItem.view = view
         onPopoverOpenChange?(true)
     }
 
-    func popoverDidClose(_ notification: Notification) {
-        popover.contentViewController = nil
+    func menuDidClose(_ menu: NSMenu) {
+        contentItem.view = nil
         onPopoverOpenChange?(false)
     }
 }
