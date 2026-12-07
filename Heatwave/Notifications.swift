@@ -45,10 +45,20 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
             log.error("authorization request failed: \(error.localizedDescription, privacy: .public)")
         }
         let settings = await center.notificationSettings()
-        log.notice("""
-            authorization status \(settings.authorizationStatus.rawValue, privacy: .public), \
-            alert style \(settings.alertStyle.rawValue, privacy: .public)
-            """)
+        let status = switch settings.authorizationStatus {
+        case .notDetermined: "not determined"
+        case .denied: "denied"
+        case .authorized: "authorized"
+        case .provisional: "provisional"
+        default: "unknown (\(settings.authorizationStatus.rawValue))"
+        }
+        let style = switch settings.alertStyle {
+        case .none: "none"
+        case .banner: "banners"
+        case .alert: "alerts"
+        @unknown default: "unknown (\(settings.alertStyle.rawValue))"
+        }
+        log.notice("authorization \(status, privacy: .public), style \(style, privacy: .public)")
     }
 
     /// Call with the problems of every new state.
