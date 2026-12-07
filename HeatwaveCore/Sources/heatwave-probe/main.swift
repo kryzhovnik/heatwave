@@ -4,7 +4,7 @@ import HeatwaveCore
 // heatwave-probe: prints what the sampler sees and which rules fire.
 //
 //   heatwave-probe                       every sample: totals, problems, top 10 by CPU, top 10 groups by
-//                                        CPU over top.window_minutes (the popover's Top CPU), top 5 by memory
+//                                        CPU over each of top.windows (the popover's Top CPU), top 5 by memory
 //   heatwave-probe --config PATH         read the config from PATH (default ~/.config/heatwave/config.json5)
 //   heatwave-probe --once                one comparable sample (two readings, one interval apart)
 //   heatwave-probe --ps-every-tick       run /bin/ps on every tick (the popover-open mode)
@@ -12,7 +12,7 @@ import HeatwaveCore
 //   heatwave-probe --record FILE --seconds N   also write every snapshot as JSON
 //   heatwave-probe --act-on-loop         perform the action of the first crash loop that fires, once
 //   heatwave-probe --quiet               print only when the problems change, and the probe's own CPU
-//                                        and the window top once a minute (for measuring the sampler's cost)
+//                                        and the window tops once a minute (for measuring the sampler's cost)
 //
 // While a simulator runs, its children are polled every sample.sim_interval_seconds
 // between samples, as in the app.
@@ -91,10 +91,17 @@ extension String {
     func leftPad(_ width: Int) -> String { String(repeating: " ", count: max(0, width - count)) + self }
 }
 
-/// The popover's Top CPU, ten rows: average percent of one core over the window.
-func printWindowTop(_ window: CPUWindow) {
-    print("  window CPU%  GROUP (\(MonitorState.topCPUTitle(minutes: window.windowSeconds / 60)), covered \(Int(window.coveredSeconds)) s)")
-    for group in window.top(10) { print("  \(String(format: "%.1f", group.percent).leftPad(10))  \(group.name)") }
+/// The popover's Top CPU for each of `top.windows`, ten rows each: average percent of
+/// one core over the window.
+@MainActor func printWindowTops(_ window: CPUWindow) {
+    for minutes in store.config.top.choices {
+        let label = Config.Top.label(minutes: minutes)
+        let covered = Int(window.coveredSeconds(windowSeconds: minutes * 60))
+        print("  window CPU%  GROUP (Top CPU \(label), covered \(covered) s)")
+        for group in window.top(10, windowSeconds: minutes * 60) {
+            print("  \(String(format: "%.1f", group.percent).leftPad(10))  \(group.name)")
+        }
+    }
 }
 
 @MainActor func printSnapshot(_ snapshot: Snapshot, problems: [Problem], selfCost: SelfCost, psError: String?) {
@@ -123,7 +130,7 @@ func printWindowTop(_ window: CPUWindow) {
     print("       CPU%  PID    PPID     NAME")
     let byCPU = snapshot.processes.filter { $0.cpuPercent != nil }.sorted { $0.cpuPercent! > $1.cpuPercent! }
     for process in byCPU.prefix(10) { print(row(process, String(format: "%.1f", process.cpuPercent!))) }
-    printWindowTop(collector.cpuWindow)
+    printWindowTops(collector.cpuWindow)
     print("        MEM  PID    PPID     NAME")
     let byMemory = snapshot.processes.filter { $0.memoryBytes != nil }.sorted { $0.memoryBytes! > $1.memoryBytes! }
     for process in byMemory.prefix(5) { print(row(process, megabytes(process.memoryBytes!))) }
@@ -164,7 +171,7 @@ var lastSelfLine = MonotonicClock.now()
     if snapshot.time - lastSelfLine >= 60 {
         lastSelfLine = snapshot.time
         print("\(time)  processes \(snapshot.processes.count)  simulators \(snapshot.simulators.count)  \(selfCost.line())")
-        printWindowTop(collector.cpuWindow)
+        printWindowTops(collector.cpuWindow)
     }
     fflush(stdout)
 }

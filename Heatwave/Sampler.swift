@@ -79,7 +79,7 @@ actor Sampler {
         logSelfCost(recent, now: snapshot.time)
         return MonitorState(
             snapshot: snapshot, problems: problems,
-            topCPU: collector.cpuWindow.top(MonitorState.topCount), topCPUMinutes: store.config.top.windowMinutes,
+            topCPU: collector.cpuWindow.tops(MonitorState.topCount, minutes: store.config.top.choices),
             configError: store.error,
             psError: collector.psError, selfCPUPercent: recent?.totalPercent
         )

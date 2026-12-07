@@ -11,7 +11,7 @@ public struct SamplingParameters: Sendable, Equatable {
     /// How much history to keep: the longest rule window plus one ps interval and a
     /// tick, so a 5-minute rule on a root process has a reading old enough.
     public var windowSeconds: Double = 300 + 30 + 2 * 2
-    /// `top.window_minutes` in seconds: the window of `CPUWindow` (Top CPU).
+    /// The longest of `top.windows`, in seconds: how much history `CPUWindow` keeps.
     public var topWindowSeconds: Double = 600
     /// Run ps on every tick (the popover is open, or the probe asks for it).
     public var psEveryTick = false
@@ -26,7 +26,7 @@ public struct SamplingParameters: Sendable, Equatable {
         psIntervalSeconds = config.ps.intervalSeconds
         let longestRule = max(config.heavy.minutes * 60, config.loop.windowSeconds + config.loop.sustainSeconds)
         windowSeconds = longestRule + config.ps.intervalSeconds + 2 * config.sample.intervalSeconds
-        topWindowSeconds = config.top.windowMinutes * 60
+        topWindowSeconds = (config.top.windows.max() ?? 0) * 60
         forceThermalState = config.debug.forceThermalState
         self.psEveryTick = psEveryTick
     }
@@ -46,7 +46,7 @@ public struct SnapshotCollector: Sendable {
         }
     }
     public private(set) var history: ProcessHistory
-    /// CPU per group over `topWindowSeconds`: the popover's Top CPU.
+    /// CPU per group over the last `topWindowSeconds`: the popover's Top CPU.
     public private(set) var cpuWindow: CPUWindow
     /// The last ps failure, if the latest run failed.
     public private(set) var psError: String?

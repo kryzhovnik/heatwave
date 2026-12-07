@@ -43,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if options.openPopover {
             // After the first full sample, so the menu opens at its final size.
             Task { [model] in
-                for await ready in Observations({ !model.state.topCPU.isEmpty }) where ready {
+                for await ready in Observations({ model.state.topCPU.contains { !$0.groups.isEmpty } }) where ready {
                     controller.showPopoverWhenPlaced()
                     return
                 }
@@ -119,15 +119,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Debug: writes the popover's content as a PNG on every new state. The menu's
     /// own frame and material are not part of the picture: a plain window background
     /// stands in for them.
+    ///
+    /// Drawn by AppKit from a hosting view in an off-screen window, not by SwiftUI's
+    /// `ImageRenderer`, which draws AppKit-backed controls (the Top CPU switcher) as
+    /// a placeholder.
     private func renderPopover(to url: URL) {
+        let window = NSWindow(
+            contentRect: NSRect(x: -10_000, y: -10_000, width: 360, height: 600),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
         Task { [model, log] in
-            for await _ in Observations({ model.state }) {
-                let content = PopoverView(model: model) {}.background(Color(nsColor: .windowBackgroundColor))
-                let renderer = ImageRenderer(content: content)
-                renderer.scale = 2
-                guard let image = renderer.cgImage,
-                      let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
-                else { continue }
+            for await _ in Observations({ (model.state, model.topWindow) }) {
+                let view = NSHostingView(rootView: PopoverView(model: model) {}
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background(Color(nsColor: .windowBackgroundColor)))
+                window.contentView = view
+                view.setFrameSize(view.fittingSize)
+                window.setContentSize(view.fittingSize)
+                view.layoutSubtreeIfNeeded()
+                view.display()
+                guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                guard let png = bitmap.representation(using: .png, properties: [:]) else { continue }
                 do { try png.write(to: url) } catch {
                     log.error("render-popover: \(error.localizedDescription, privacy: .public)")
                 }
