@@ -65,9 +65,25 @@ public struct Config: Equatable, Sendable {
     }
 
     public struct Top: Equatable, Sendable {
-        /// The popover's Top CPU: average CPU over this many minutes.
-        public var windowMinutes: Double = 10
+        /// The windows of the popover's Top CPU, minutes: the switcher offers each, and
+        /// the longest sets how much history is kept.
+        public var windows: [Double] = [1, 5, 10]
         public init() {}
+
+        /// The switcher's options: `windows` sorted, each once.
+        public var choices: [Double] { Array(Set(windows)).sorted() }
+
+        /// The window to show: the stored selection when it is one of `windows`,
+        /// else the largest; nil when there are none.
+        public static func selection(stored: Double?, windows: [Double]) -> Double? {
+            if let stored, windows.contains(stored) { return stored }
+            return windows.max()
+        }
+
+        /// "1m", "0.5m".
+        public static func label(minutes: Double) -> String {
+            (minutes == minutes.rounded() && minutes.isFinite ? String(Int(minutes)) : String(minutes)) + "m"
+        }
     }
 
     public struct Debug: Equatable, Sendable {
@@ -126,7 +142,8 @@ extension Config {
         switch type {
         case is Double.Type, is Int.Type: "a number"
         case is String.Type: "a string"
-        case is [String].Type: "a list of strings"
+        // JSONDecoder names any list `[Any]`, whatever its elements.
+        case is [Any].Type: "a list"
         default: "an object"
         }
     }
@@ -154,7 +171,8 @@ extension Config {
         if !(episode.clearSeconds >= 0 && episode.clearSeconds.isFinite) {
             problems.append("episode.clear_seconds must be at least 0, got \(format(episode.clearSeconds))")
         }
-        positive(top.windowMinutes, "top.window_minutes")
+        if top.windows.isEmpty { problems.append("top.windows must not be empty") }
+        for (index, minutes) in top.windows.enumerated() { positive(minutes, "top.windows[\(index)]") }
         if !problems.isEmpty { throw ConfigError(problems: problems) }
     }
 
@@ -273,12 +291,12 @@ extension Config.Episode: Decodable {
 
 extension Config.Top: Decodable {
     enum CodingKeys: String, CodingKey {
-        case windowMinutes = "window_minutes"
+        case windows
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        windowMinutes = try c.decodeIfPresent(Double.self, forKey: .windowMinutes) ?? Self().windowMinutes
+        windows = try c.decodeIfPresent([Double].self, forKey: .windows) ?? Self().windows
     }
 }
 
@@ -353,8 +371,8 @@ extension Config {
       },
 
       top: {
-        // Minutes the menu's Top CPU averages over.
-        window_minutes: 10,
+        // Minutes the menu's Top CPU can average over: one switcher option each.
+        windows: [1, 5, 10],
       },
 
       // Process names that no rule reports, e.g. ["ffmpeg"].

@@ -49,7 +49,7 @@ import Testing
             "loop:", "min_pids:", "window_seconds:", "sustain_seconds:", "parents:",
             "ps:",
             "episode:", "clear_seconds:",
-            "top:", "window_minutes:",
+            "top:", "windows:",
             "ignore_processes:",
             "debug:", "force_thermal_state:",
         ]
@@ -114,13 +114,37 @@ import Testing
         #expect(error?.description == "episode.clear_seconds must be at least 0, got -1")
     }
 
-    @Test func topWindowMinutesIsReadAndMustBePositive() throws {
-        #expect(Config.default.top.windowMinutes == 10)
-        #expect(try Config.parse("{ top: { window_minutes: 2.5 } }").top.windowMinutes == 2.5)
-        let error = #expect(throws: ConfigError.self) {
-            try Config.parse("{ top: { window_minutes: 0 } }")
-        }
-        #expect(error?.description == "top.window_minutes must be greater than 0, got 0")
+    @Test func topWindowsAreReadAndMustBePositive() throws {
+        #expect(Config.default.top.windows == [1, 5, 10])
+        #expect(try Config.parse("{ top: { windows: [2.5, 30] } }").top.windows == [2.5, 30])
+        // The old key is not read.
+        #expect(try Config.parse("{ top: { window_minutes: 2 } }").top.windows == [1, 5, 10])
+        let empty = #expect(throws: ConfigError.self) { try Config.parse("{ top: { windows: [] } }") }
+        #expect(empty?.description == "top.windows must not be empty")
+        let zero = #expect(throws: ConfigError.self) { try Config.parse("{ top: { windows: [1, 0, -2] } }") }
+        #expect(zero?.description == "top.windows[1] must be greater than 0, got 0; top.windows[2] must be greater than 0, got -2")
+        let type = #expect(throws: ConfigError.self) { try Config.parse("{ top: { windows: 5 } }") }
+        #expect(type?.description == "top.windows: expected a list")
+    }
+
+    @Test func topChoicesAreSortedAndUnique() {
+        var top = Config.Top()
+        top.windows = [10, 1, 5, 1]
+        #expect(top.choices == [1, 5, 10])
+    }
+
+    @Test func theSelectedWindowFallsBackToTheLargest() {
+        let windows: [Double] = [1, 5, 10]
+        #expect(Config.Top.selection(stored: 5, windows: windows) == 5)
+        #expect(Config.Top.selection(stored: 2, windows: windows) == 10)
+        #expect(Config.Top.selection(stored: nil, windows: windows) == 10)
+        #expect(Config.Top.selection(stored: 5, windows: []) == nil)
+    }
+
+    @Test func windowLabels() {
+        #expect(Config.Top.label(minutes: 1) == "1m")
+        #expect(Config.Top.label(minutes: 10) == "10m")
+        #expect(Config.Top.label(minutes: 0.5) == "0.5m")
     }
 
     @Test func validationRejectsNaN() {

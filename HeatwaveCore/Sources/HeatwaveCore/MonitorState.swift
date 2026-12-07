@@ -10,10 +10,10 @@ public struct MonitorState: Equatable, Sendable {
     public var memory = MemoryTotals(usedBytes: 0, totalBytes: 0)
     /// Worst first.
     public var problems: [Problem] = []
-    /// The groups with the most CPU over the last `topCPUMinutes` (`CPUWindow`), and
-    /// the processes with the most memory now; `topCount` each, largest first.
-    public var topCPU: [CPUWindow.Group] = []
-    public var topCPUMinutes: Double = 10
+    /// The groups with the most CPU over each of `top.windows` (`CPUWindow`), shortest
+    /// window first, and the processes with the most memory now; `topCount` each,
+    /// largest first.
+    public var topCPU: [CPUWindow.Top] = []
     public var topMemory: [ProcessSample] = []
     /// Why the config file was rejected (the last good config stays in use).
     public var configError: String?
@@ -29,7 +29,7 @@ public struct MonitorState: Equatable, Sendable {
     public init() {}
 
     public init(
-        snapshot: Snapshot, problems: [Problem], topCPU: [CPUWindow.Group], topCPUMinutes: Double,
+        snapshot: Snapshot, problems: [Problem], topCPU: [CPUWindow.Top],
         configError: String?, psError: String?, selfCPUPercent: Double?
     ) {
         thermal = snapshot.thermal
@@ -38,7 +38,6 @@ public struct MonitorState: Equatable, Sendable {
         memory = snapshot.memory
         self.problems = problems
         self.topCPU = topCPU
-        self.topCPUMinutes = topCPUMinutes
         topMemory = Self.top(snapshot.processes) { $0.memoryBytes }
         self.configError = configError
         self.psError = psError
@@ -62,11 +61,11 @@ public struct MonitorState: Equatable, Sendable {
         return best.map { processes[$0.index] }
     }
 
-    /// "Top CPU · 10 min".
-    public var topCPUTitle: String { Self.topCPUTitle(minutes: topCPUMinutes) }
+    /// The Top CPU windows, minutes, shortest first: the switcher's options.
+    public var topWindows: [Double] { topCPU.map(\.minutes) }
 
-    public static func topCPUTitle(minutes: Double) -> String {
-        let text = minutes == minutes.rounded() ? String(Int(minutes)) : String(minutes)
-        return "Top CPU · \(text) min"
+    /// The Top CPU of the window `minutes` long; empty when there is none.
+    public func topCPU(minutes: Double) -> [CPUWindow.Group] {
+        topCPU.first { $0.minutes == minutes }?.groups ?? []
     }
 }

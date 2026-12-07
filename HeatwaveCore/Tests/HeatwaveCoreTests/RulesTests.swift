@@ -228,21 +228,22 @@ private func evaluate(_ history: ProcessHistory, _ config: Config = .default) ->
         var snap = snapshot(0, [], thermal: .fair)
         snap.processes = processes
         let heat = Problem(key: "heat", kind: .heat, level: .warning, title: "", detail: "")
-        let top = [CPUWindow.Group(name: "Xcode", percent: 40)]
+        let top = [
+            CPUWindow.Top(minutes: 1, groups: [CPUWindow.Group(name: "yes", percent: 90)]),
+            CPUWindow.Top(minutes: 10, groups: [CPUWindow.Group(name: "Xcode", percent: 40)]),
+        ]
         let state = MonitorState(
-            snapshot: snap, problems: [heat], topCPU: top, topCPUMinutes: 10,
+            snapshot: snap, problems: [heat], topCPU: top,
             configError: "bad", psError: nil, selfCPUPercent: 0.3
         )
-        #expect(state.topCPU == top)
-        #expect(state.topCPUTitle == "Top CPU · 10 min")
+        #expect(state.topWindows == [1, 10])
+        #expect(state.topCPU(minutes: 10) == [CPUWindow.Group(name: "Xcode", percent: 40)])
+        #expect(state.topCPU(minutes: 5).isEmpty)
         #expect(state.topMemory.map(\.name) == ["e", "d", "c"])
         #expect(state.level == .warning)
         #expect(state.thermal == .fair)
         #expect(state.configError == "bad")
         #expect(MonitorState().level == .normal)
-        var halfMinute = MonitorState()
-        halfMinute.topCPUMinutes = 0.5
-        #expect(halfMinute.topCPUTitle == "Top CPU · 0.5 min")
     }
 }
 
