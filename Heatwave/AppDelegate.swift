@@ -110,12 +110,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Debug: writes the popover's content as a PNG on every new state. The popover's
-    /// own frame and arrow are not part of the picture.
+    /// Debug: writes the popover's content as a PNG on every new state. The menu's
+    /// own frame and material are not part of the picture: a plain window background
+    /// stands in for them.
     private func renderPopover(to url: URL) {
         Task { [model, log] in
             for await _ in Observations({ model.state }) {
-                let renderer = ImageRenderer(content: PopoverView(model: model) {})
+                let content = PopoverView(model: model) {}.background(Color(nsColor: .windowBackgroundColor))
+                let renderer = ImageRenderer(content: content)
                 renderer.scale = 2
                 guard let image = renderer.cgImage,
                       let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
