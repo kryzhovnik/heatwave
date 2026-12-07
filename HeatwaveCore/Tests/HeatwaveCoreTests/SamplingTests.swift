@@ -316,6 +316,7 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
         config.sample.intervalSeconds = 1
         config.ps.intervalSeconds = 10
         config.heavy.minutes = 0.5
+        config.loop.sustainSeconds = 0
         config.debug.forceThermalState = .fair
         let parameters = SamplingParameters(config: config, psEveryTick: true)
         #expect(parameters.intervalSeconds == 1)
@@ -397,5 +398,15 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
         #expect(after.identity == before.identity)
         #expect(after.name == "sleep")
         #expect(after.path == "/bin/sleep")
+    }
+}
+
+@Suite struct ProcessNameTests {
+    @Test func versionedExecutableIsNamedByItsDirectory() {
+        #expect(SystemLibprocReader.displayName(path: "/Users/kr/.local/share/claude/versions/2.1.337") == "claude")
+        #expect(SystemLibprocReader.displayName(path: "/opt/tool/1.2/3") == "tool")
+        #expect(SystemLibprocReader.displayName(path: "/usr/bin/yes") == "yes")
+        #expect(SystemLibprocReader.displayName(path: "/usr/local/bin/python3.12") == "python3.12")
+        #expect(SystemLibprocReader.displayName(path: "/2.0") == "2.0")
     }
 }

@@ -148,6 +148,20 @@ public final class SystemLibprocReader: LibprocReader {
         return []
     }
 
+    /// The basename of an executable path, or, when the basename is a version
+    /// ("2.1.337" in `~/.local/share/claude/versions/2.1.337`), the nearest directory
+    /// above it that is neither a version nor `versions` ("claude").
+    static func displayName(path: String) -> String {
+        func isVersion(_ part: Substring) -> Bool {
+            part.contains { $0.isNumber } && part.allSatisfy { $0.isNumber || $0 == "." }
+        }
+        let parts = path.split(separator: "/")
+        guard let last = parts.last else { return path }
+        guard isVersion(last) else { return String(last) }
+        let name = parts.dropLast().last { !isVersion($0) && $0 != "versions" }
+        return name.map(String.init) ?? String(last)
+    }
+
     /// The `proc_pidpath` basename (`comm` is cut at 16 characters); `comm` when the
     /// path is unreadable.
     private static func name(pid: pid_t, comm: String) -> Name {
@@ -155,7 +169,7 @@ public final class SystemLibprocReader: LibprocReader {
         let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
         if length > 0 {
             let path = String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
-            return Name(name: path.split(separator: "/").last.map(String.init) ?? path, path: path, comm: comm)
+            return Name(name: displayName(path: path), path: path, comm: comm)
         }
         return Name(name: comm, path: nil, comm: comm)
     }
