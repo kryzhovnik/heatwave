@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // One path for every action: the popover's (x) and the notification button
         // both go through `model.perform`, which calls `perform(_:)`.
         model.actionHandler = { [weak self] action in self?.perform(action) }
+        model.loginItemNote = LoginItem.setUp()
         let notifications = Notifications(pressOnPost: options.pressNotification) { [model] action in
             model.perform(action)
         }

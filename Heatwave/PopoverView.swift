@@ -148,15 +148,27 @@ struct PopoverView: View {
     // MARK: - Quit
 
     private func footer(_ state: MonitorState) -> some View {
-        HStack {
-            MenuItemButton(title: "Quit") { NSApp.terminate(nil) }
-                .keyboardShortcut("q")
-            Spacer(minLength: 0)
-            Text("Heatwave" + (state.selfCPUPercent.map { " " + Format.selfPercent($0) } ?? ""))
-                .font(.system(size: 13))
-                .monospacedDigit()
-                .foregroundStyle(Palette.secondary)
-                .padding(.trailing, 8)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                MenuItemButton(title: "Quit") { NSApp.terminate(nil) }
+                    .keyboardShortcut("q")
+                Spacer(minLength: 0)
+                Text("Heatwave" + (state.selfCPUPercent.map { " " + Format.selfPercent($0) } ?? ""))
+                    .font(.system(size: 13))
+                    .monospacedDigit()
+                    .foregroundStyle(Palette.secondary)
+                    .padding(.trailing, 8)
+                    .help("Heatwave's own CPU over the last minute, percent of one core")
+            }
+            if let note = model.loginItemNote {
+                Button(note, action: LoginItem.openSettings)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .help("Open Login Items in System Settings")
+            }
         }
         .padding(EdgeInsets(top: 4, leading: 4, bottom: 0, trailing: 4))
     }
