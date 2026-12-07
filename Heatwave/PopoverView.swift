@@ -119,23 +119,24 @@ struct PopoverView: View {
 
     private func tops(_ state: MonitorState) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            top("Top CPU", state.topCPU) { Rules.percent($0.cpuPercent ?? 0) }
-            top("Top Memory", state.topMemory) { Format.bytes($0.memoryBytes ?? 0) }
+            top(state.topCPUTitle, state.topCPU.map { ($0.name, Rules.percent($0.percent)) })
+            top("Top Memory", state.topMemory.map { ($0.name, Format.bytes($0.memoryBytes ?? 0)) })
         }
         .padding(EdgeInsets(top: 4, leading: 12, bottom: 6, trailing: 12))
     }
 
-    private func top(_ title: String, _ processes: [ProcessSample], value: @escaping (ProcessSample) -> String) -> some View {
+    /// A title and its rows, a name and a value each.
+    private func top(_ title: String, _ rows: [(name: String, value: String)]) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.secondary)
-            ForEach(processes, id: \.identity) { process in
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 HStack(spacing: 8) {
-                    Text(process.name)
+                    Text(row.name)
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    Text(value(process))
+                    Text(row.value)
                         .monospacedDigit()
                 }
                 .font(.system(size: 13))

@@ -11,6 +11,8 @@ public struct SamplingParameters: Sendable, Equatable {
     /// How much history to keep: the longest rule window plus one ps interval and a
     /// tick, so a 5-minute rule on a root process has a reading old enough.
     public var windowSeconds: Double = 300 + 30 + 2 * 2
+    /// `top.window_minutes` in seconds: the window of `CPUWindow` (Top CPU).
+    public var topWindowSeconds: Double = 600
     /// Run ps on every tick (the popover is open, or the probe asks for it).
     public var psEveryTick = false
     /// `debug.force_thermal_state`: replaces the real thermal state everywhere.
@@ -24,6 +26,7 @@ public struct SamplingParameters: Sendable, Equatable {
         psIntervalSeconds = config.ps.intervalSeconds
         let longestRule = max(config.heavy.minutes * 60, config.loop.windowSeconds + config.loop.sustainSeconds)
         windowSeconds = longestRule + config.ps.intervalSeconds + 2 * config.sample.intervalSeconds
+        topWindowSeconds = config.top.windowMinutes * 60
         forceThermalState = config.debug.forceThermalState
         self.psEveryTick = psEveryTick
     }
@@ -37,9 +40,14 @@ public struct SamplingParameters: Sendable, Equatable {
 /// or the thermal state is serious or worse.
 public struct SnapshotCollector: Sendable {
     public var parameters: SamplingParameters {
-        didSet { history.windowSeconds = parameters.windowSeconds }
+        didSet {
+            history.windowSeconds = parameters.windowSeconds
+            cpuWindow.windowSeconds = parameters.topWindowSeconds
+        }
     }
     public private(set) var history: ProcessHistory
+    /// CPU per group over `topWindowSeconds`: the popover's Top CPU.
+    public private(set) var cpuWindow: CPUWindow
     /// The last ps failure, if the latest run failed.
     public private(set) var psError: String?
 
@@ -71,6 +79,7 @@ public struct SnapshotCollector: Sendable {
     ) {
         self.parameters = parameters
         self.history = ProcessHistory(windowSeconds: parameters.windowSeconds)
+        self.cpuWindow = CPUWindow(windowSeconds: parameters.topWindowSeconds)
         self.libproc = libproc
         self.ps = ps
         self.hostCPU = hostCPU
@@ -106,10 +115,12 @@ public struct SnapshotCollector: Sendable {
         let exited = polled.values.filter { !present.contains($0.identity) }
             .sorted { $0.startMicros < $1.startMicros }.map(\.exitedSample)
         polled = [:]
-        return history.record(
+        let snapshot = history.record(
             readings, host: host, memory: memory.read(), thermal: thermalState,
             psRan: psRan, time: time, date: date, simulators: simulators, exited: exited
         )
+        cpuWindow.record(snapshot)
+        return snapshot
     }
 
     /// Reads the children of every `launchd_sim`, so a crashing
