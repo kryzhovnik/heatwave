@@ -29,6 +29,8 @@ final class StatusItemController: NSObject {
         self.openConfig = openConfig
         super.init()
         menu.delegate = self
+        // Nil (follow the system) unless `--appearance` set one.
+        menu.appearance = NSApp.appearance
         menu.addItem(contentItem)
         statusItem.menu = menu
 
@@ -115,11 +117,19 @@ extension StatusItemController: NSMenuDelegate {
         // closed still updates on every new state, which cost more CPU than the
         // sampling itself.
         let openConfig = openConfig
-        let view = MenuItemHostingView(rootView: PopoverView(model: model) { [weak self] in
-            self?.close()
-            openConfig()
-        })
-        view.sizingOptions = [.intrinsicContentSize]
+        let view = NSHostingView<AnyView>(rootView: AnyView(EmptyView()))
+        view.rootView = AnyView(
+            PopoverView(model: model) { [weak self] in
+                self?.close()
+                openConfig()
+            }
+            // Its own height, not the frame's: the view reports it below and the
+            // frame follows.
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak view] height in
+                view?.resizeMenuItem(height: height)
+            }
+        )
         view.setFrameSize(view.fittingSize)
         contentItem.view = view
         onPopoverOpenChange?(true)
@@ -131,20 +141,24 @@ extension StatusItemController: NSMenuDelegate {
     }
 }
 
-/// A hosting view for a menu item that keeps its frame at the content's size while
-/// the menu is open (a problem row, the top lists after the first sample) and asks
-/// the menu to lay out again; a plain `NSHostingView` keeps the size it opened with
-/// and the menu scrolls.
-private final class MenuItemHostingView<Content: View>: NSHostingView<Content> {
-    override func invalidateIntrinsicContentSize() {
-        super.invalidateIntrinsicContentSize()
-        // After this layout pass: resizing from inside it would re-enter layout.
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            let size = fittingSize
-            guard size != frame.size else { return }
-            setFrameSize(size)
-            if let item = enclosingMenuItem { item.menu?.itemChanged(item) }
+extension NSView {
+    /// Gives a menu item's view a new height while its menu is open and grows or
+    /// shrinks the menu's window by as much, keeping its top edge under the menu bar.
+    /// A menu keeps the size it opened with when a view in it changes size (even
+    /// after `itemChanged`), and it then scrolls.
+    func resizeMenuItem(height: CGFloat) {
+        let height = height.rounded(.up)
+        guard height != frame.height else { return }
+        let delta = height - frame.height
+        setFrameSize(NSSize(width: frame.width, height: height))
+        if let window {
+            var frame = window.frame
+            frame.origin.y -= delta
+            frame.size.height += delta
+            window.setFrame(frame, display: true)
         }
+        Logger(subsystem: "io.samsonov.Heatwave", category: "StatusItem").notice(
+            "menu resized by \(delta, privacy: .public) to \(String(describing: self.window?.frame), privacy: .public) on screen \(String(describing: self.window?.screen?.frame), privacy: .public)"
+        )
     }
 }

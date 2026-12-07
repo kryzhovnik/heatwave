@@ -41,7 +41,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         statusItemController = controller
         if options.openPopover {
-            controller.showPopoverWhenPlaced()
+            // After the first full sample, so the menu opens at its final size.
+            Task { [model] in
+                for await ready in Observations({ !model.state.topCPU.isEmpty }) where ready {
+                    controller.showPopoverWhenPlaced()
+                    return
+                }
+            }
         }
         if options.demoIcon {
             controller.startIconDemo()
