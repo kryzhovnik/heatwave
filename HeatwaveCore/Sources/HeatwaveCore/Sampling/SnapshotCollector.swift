@@ -22,7 +22,7 @@ public struct SamplingParameters: Sendable, Equatable {
         intervalSeconds = config.sample.intervalSeconds
         simIntervalSeconds = config.sample.simIntervalSeconds
         psIntervalSeconds = config.ps.intervalSeconds
-        let longestRule = max(config.heavy.minutes * 60, config.loop.windowSeconds)
+        let longestRule = max(config.heavy.minutes * 60, config.loop.windowSeconds + config.loop.sustainSeconds)
         windowSeconds = longestRule + config.ps.intervalSeconds + 2 * config.sample.intervalSeconds
         forceThermalState = config.debug.forceThermalState
         self.psEveryTick = psEveryTick

@@ -25,6 +25,9 @@ also forces the thermal state to serious. `scripts/crashloop.sh [SECONDS]`
 is a synthetic crash loop (perl children under one bash) for the crash-loop rule;
 `heatwave-probe --act-on-loop` performs the first crash loop's action once.
 
+While a simulator boots, `sysctl(KERN_PROC_ALL)` (and `/bin/ps`) can block for 10–75 s, so
+samples have gaps; the rules treat a gap of more than three intervals as missing data.
+
 Heavy commands (`xcodebuild`, a full `swift test`) go through `bin/heavy check -- …`,
 the machine-wide queue; run them in the background when the queue may wait.
 

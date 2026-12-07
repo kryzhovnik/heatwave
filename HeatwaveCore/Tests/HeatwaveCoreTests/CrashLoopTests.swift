@@ -51,7 +51,14 @@ private func loop(
     }
 }
 
-private func evaluate(_ snapshots: [Snapshot], _ config: Config = .default) -> [Problem] {
+/// The defaults without the sustain period, so a short hand-built loop fires.
+private let instant: Config = {
+    var config = Config.default
+    config.loop.sustainSeconds = 0
+    return config
+}()
+
+private func evaluate(_ snapshots: [Snapshot], _ config: Config = instant) -> [Problem] {
     let history = ProcessHistory(windowSeconds: 400, snapshots: snapshots)
     return Rules.evaluate(history: history, config: config, now: history.latest!.time, userID: me)
 }
@@ -59,6 +66,9 @@ private func evaluate(_ snapshots: [Snapshot], _ config: Config = .default) -> [
 @Suite struct CrashLoopRuleTests {
     @Test func simulatorLoopIsCriticalAndShutsTheDeviceDown() throws {
         // A new PosterBoard every 5 s, 2.4 s of CPU each: 6 in 30 s, ~48% CPU.
+        // Defaults: the condition holds from ~15 s, the problem waits for 180 s more.
+        #expect(evaluate(loop(through: 190, cpuPerLife: 3), .default).isEmpty)
+        #expect(evaluate(loop(through: 230, cpuPerLife: 3), .default).count == 1)
         let problems = evaluate(loop(through: 60, cpuPerLife: 3))
         let loop = try #require(problems.first)
         #expect(problems.count == 1)
@@ -106,7 +116,7 @@ private func evaluate(_ snapshots: [Snapshot], _ config: Config = .default) -> [
         var posts: [Problem] = []
         for snapshot in snapshots {
             history.append(snapshot)
-            posts += notifier.update(Rules.evaluate(history: history, config: .default, now: snapshot.time, userID: me)).post
+            posts += notifier.update(Rules.evaluate(history: history, config: instant, now: snapshot.time, userID: me)).post
         }
         #expect(posts.count == 1)
     }
@@ -117,31 +127,85 @@ private func evaluate(_ snapshots: [Snapshot], _ config: Config = .default) -> [
         #expect(evaluate(snapshots).isEmpty)
     }
 
-    @Test func ownUnknownParentIsKilled() throws {
-        let bash = ProcessSample(pid: 300, ppid: 1, uid: me, name: "bash", path: "/bin/bash", startMicros: micros(-10))
-        let loop = try #require(evaluate(loop(through: 60, cpuPerLife: 3, parent: bash, simulators: [], name: "perl")).first)
-        #expect(loop.title == "Crash loop: perl")
-        #expect(loop.detail.hasPrefix("Restarted by bash · "))
-        #expect(loop.action == .kill(bash.identity, name: "bash"))
+    @Test func parentNotARespawnerIsNoProblem() {
+        // A build tool starting many short compilers.
+        let driver = ProcessSample(pid: 300, ppid: 1, uid: me, name: "swift-driver", startMicros: micros(-10))
+        #expect(evaluate(loop(through: 60, cpuPerLife: 3, parent: driver, simulators: [], name: "swift-frontend")).isEmpty)
     }
 
-    @Test func rootUnknownParentHasNoAction() throws {
-        let root = ProcessSample(pid: 1, ppid: 0, uid: 0, name: "launchd", startMicros: micros(-9_000))
-        let loop = try #require(evaluate(loop(through: 60, cpuPerLife: 3, parent: root, simulators: [], name: "crashd")).first)
+    @Test func configuredParentCountsWithoutAction() throws {
+        let bash = ProcessSample(pid: 300, ppid: 1, uid: me, name: "bash", path: "/bin/bash", startMicros: micros(-10))
+        var config = instant
+        config.loop.parents.append("bash")
+        let loop = try #require(evaluate(loop(through: 60, cpuPerLife: 3, parent: bash, simulators: [], name: "perl"), config).first)
+        #expect(loop.title == "Crash loop: perl")
+        #expect(loop.detail.hasPrefix("Restarted by bash · "))
         #expect(loop.action == nil)
     }
 
-    @Test func ignoredExecutableNeverFires() {
+    @Test func launchdLoopHasNoAction() throws {
+        let root = ProcessSample(pid: 1, ppid: 0, uid: 0, name: "launchd", startMicros: micros(-9_000))
+        let loop = try #require(evaluate(loop(through: 60, cpuPerLife: 3, parent: root, simulators: [], name: "crashd")).first)
+        #expect(loop.detail.hasPrefix("Restarted by launchd · "))
+        #expect(loop.action == nil)
+    }
+
+    @Test func firesOnlyAfterHoldingForTheSustainPeriod() throws {
         var config = Config.default
+        config.loop.sustainSeconds = 60
+        let snapshots = loop(through: 150, cpuPerLife: 3)
+        var history = ProcessHistory(windowSeconds: 400)
+        var firing: [Double] = []
+        for snapshot in snapshots {
+            history.append(snapshot)
+            if !Rules.evaluate(history: history, config: config, now: snapshot.time, userID: me).isEmpty {
+                firing.append(snapshot.time)
+            }
+        }
+        // The condition first holds once 4 restarts fall in a window (~15 s in);
+        // the problem waits 60 s more.
+        let first = try #require(firing.first)
+        #expect(first >= 60 + 15)
+        #expect(first <= 60 + 30)
+        #expect(firing.last == 150)
+    }
+
+    @Test func aBreakInTheConditionRestartsTheSustainPeriod() {
+        var config = Config.default
+        config.loop.sustainSeconds = 60
+        // The loop pauses from 60 s to 100 s: at 100 + 60 it has not held for 60 s yet.
+        let snapshots = loop(through: 150, cpuPerLife: 3).map { snapshot in
+            var paused = snapshot
+            paused.processes = snapshot.processes.filter { process in
+                let start = Double(process.startMicros) / 1e6 - epoch
+                return process.name != "PosterBoard" || !(60..<100).contains(start)
+            }
+            return paused
+        }
+        #expect(evaluate(snapshots, config).isEmpty)
+    }
+
+    @Test func aGapBetweenSamplesIsMissingData() {
+        // The sampler was blocked for 40 s (sysctl stalls while a simulator boots).
+        let snapshots = loop(through: 60, cpuPerLife: 3).filter { !(10..<50).contains($0.time) }
+        #expect(evaluate(snapshots).isEmpty)
+        var config = Config.default
+        config.loop.sustainSeconds = 60
+        let longer = loop(through: 150, cpuPerLife: 3).filter { !(100..<140).contains($0.time) }
+        #expect(evaluate(longer, config).isEmpty)
+    }
+
+    @Test func ignoredExecutableNeverFires() {
+        var config = instant
         config.ignoreProcesses = ["PosterBoard"]
         #expect(evaluate(loop(through: 60, cpuPerLife: 3), config).isEmpty)
     }
 
     @Test func thresholdsComeFromTheConfig() {
-        var config = Config.default
+        var config = instant
         config.loop.minPids = 8  // 7 starts in (30, 60]
         #expect(evaluate(loop(through: 60, cpuPerLife: 3), config).isEmpty)
-        config = .default
+        config = instant
         config.loop.cpuPercent = 95
         #expect(evaluate(loop(through: 60, cpuPerLife: 3), config).isEmpty)
     }
@@ -301,5 +365,33 @@ private final class Calls: @unchecked Sendable {
         #expect(throws: Actions.Failure.failed("Cannot shut down iPhone 18 Pro: simctl exited with status 149")) {
             try actions(running: [100: launchd.startMicros], status: 149).perform(.stop(.simulator(device)))
         }
+    }
+}
+
+@Suite struct GapTests {
+    /// `yes` at 100% of a core, sampled every 2 s for 400 s.
+    func yes(skipping gap: Range<Double>? = nil) -> [Snapshot] {
+        stride(from: 0.0, through: 400, by: 2).filter { gap?.contains($0) != true }.map { time in
+            let yes = ProcessSample(pid: 7, ppid: 1, uid: me, name: "yes", startMicros: micros(-1), cpuPercent: 100)
+            return snapshot(time, [yes], simulators: [])
+        }
+    }
+
+    @Test func heavyFiresWithoutAGap() {
+        #expect(evaluate(yes(), .default).map(\.kind) == [.heavy])
+    }
+
+    @Test func aGapInTheHeavyWindowIsMissingData() {
+        // The sampler was blocked for 40 s; the reading after the gap averages over it.
+        #expect(evaluate(yes(skipping: 200..<240), .default).isEmpty)
+        // Once the gap leaves the window, the rule judges again.
+        #expect(evaluate(yes(skipping: 20..<60), .default).map(\.kind) == [.heavy])
+    }
+
+    @Test func gapIsMoreThanThreeIntervals() {
+        let config = Config.default  // 2 s interval
+        let times = { (times: [Double]) in times.map { snapshot($0, [], simulators: []) }[...] }
+        #expect(!Rules.hasGap(times([0, 2, 8]), config: config))
+        #expect(Rules.hasGap(times([0, 2, 8.5]), config: config))
     }
 }

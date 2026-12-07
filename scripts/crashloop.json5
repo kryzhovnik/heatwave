@@ -1,0 +1,9 @@
+// Config for checks with scripts/crashloop.sh: its bash counts as a respawner, and
+// the loop fires after 20 s instead of 3 min.
+//   heatwave-probe --config "$PWD/scripts/crashloop.json5"
+{
+  loop: {
+    parents: ["launchd_sim", "launchd", "bash"],
+    sustain_seconds: 20,
+  },
+}

@@ -46,7 +46,7 @@ import Testing
         let keys = [
             "sample:", "sim_interval_seconds:",
             "heavy:", "minutes:",
-            "loop:", "min_pids:", "window_seconds:",
+            "loop:", "min_pids:", "window_seconds:", "sustain_seconds:", "parents:",
             "ps:",
             "ignore_processes:",
             "debug:", "force_thermal_state:",

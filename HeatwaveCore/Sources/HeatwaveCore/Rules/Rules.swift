@@ -13,7 +13,7 @@ public enum Rules {
         var problems: [Problem] = []
         if let heat = heat(latest, ignored: ignored, userID: userID) { problems.append(heat) }
         problems += heavy(history, latest: latest, config: config, ignored: ignored, now: now, userID: userID)
-        problems += crashLoop(history, latest: latest, config: config, ignored: ignored, userID: userID)
+        problems += crashLoop(history, latest: latest, config: config, ignored: ignored)
         return problems.sorted { ($0.level, $1.key) > ($1.level, $0.key) }
     }
 
@@ -49,7 +49,8 @@ public enum Rules {
     /// reading), so the average weights each reading by its interval: a root process
     /// read every ps interval and an own process read every tick get the same rule.
     /// A single dip (CPU contention on a hot Mac) lowers the average a little instead
-    /// of restarting a count; the problem clears when the average drops below.
+    /// of restarting a count; the problem clears when the average drops below. A gap
+    /// between samples in the window (`hasGap`) is missing data: no problem.
     static func heavy(
         _ history: ProcessHistory, latest: Snapshot, config: Config, ignored: Set<String>,
         now: Double, userID: UInt32
@@ -57,6 +58,8 @@ public enum Rules {
         let threshold = config.heavy.cpuPercent
         let window = config.heavy.minutes * 60
         let freshness = config.ps.intervalSeconds + 2 * config.sample.intervalSeconds
+        let span = history.snapshots.drop { $0.time < now - window - freshness }
+        guard !hasGap(span, config: config) else { return [] }
         var problems: [Problem] = []
         for process in latest.processes where !ignored.contains(process.name) {
             guard let series = history.cpuSeries[process.identity], let last = series.last,
@@ -93,76 +96,121 @@ public enum Rules {
 
     // MARK: - Rule 3: crash loop
 
-    /// Processes with one executable under one parent (pid + start time) that started
-    /// at least `loop.min_pids` times within the last `loop.window_seconds` and
-    /// together used at least `loop.cpu_percent` of one core over the window. Churn
-    /// alone is not a problem: a healthy simulator restarts `SetStoreUpdateService`
-    /// often at low CPU.
+    /// Processes with one executable under one respawner (a parent named in
+    /// `loop.parents`, identified by pid + start time) that started at least
+    /// `loop.min_pids` times within `loop.window_seconds` and together used at least
+    /// `loop.cpu_percent` of one core over that window, on every sample of the last
+    /// `loop.sustain_seconds`. Churn alone is not a problem: a healthy simulator
+    /// restarts `SetStoreUpdateService` often at low CPU; and a booting simulator
+    /// restarts some extensions for a minute or two, which the sustain period skips.
     ///
     /// "Started" is the start time (wall clock) inside the window, so long-running
     /// processes seen for the first time are not new. A process's CPU in the window
     /// is its cumulative CPU at its last reading (it started inside the window);
     /// `Snapshot.exited` adds the simulator children that lived between two ticks.
+    /// A gap between samples (`hasGap`) is missing data: the condition does not hold
+    /// across it.
     ///
-    /// The action targets the parent: for a simulator's `launchd_sim`, shut the
-    /// device down; for another parent, kill it if it is the user's own; else none.
+    /// The action targets the respawner: a simulator's `launchd_sim` is shut down;
+    /// `launchd` has no action.
     static func crashLoop(
-        _ history: ProcessHistory, latest: Snapshot, config: Config, ignored: Set<String>, userID: UInt32
+        _ history: ProcessHistory, latest: Snapshot, config: Config, ignored: Set<String>
     ) -> [Problem] {
         let window = config.loop.windowSeconds
-        let windowStart = UInt64(max(0, (latest.date.timeIntervalSince1970 - window) * 1e6))
+        let sustain = config.loop.sustainSeconds
+        let respawners = Set(config.loop.parents)
+        let snapshots = history.snapshots
+        guard let firstIndex = snapshots.firstIndex(where: { $0.time >= latest.time - sustain - window }),
+              let sustainStart = snapshots.firstIndex(where: { $0.time >= latest.time - sustain }),
+              snapshots[firstIndex].time <= latest.time - sustain || sustain == 0,
+              !hasGap(snapshots[sustainStart...], config: config) else { return [] }
+        let earliestStart = UInt64(max(0, (latest.date.timeIntervalSince1970 - sustain - window) * 1e6))
 
         struct Key: Hashable {
             var parent: ProcessIdentity
             var executable: String
         }
-        struct Group {
-            var parent: ProcessSample
-            /// Cumulative CPU seconds at the latest reading of each started process.
-            var cpu: [ProcessIdentity: Double] = [:]
-            var newest: ProcessSample
+        /// One reading of a process that started recently under a respawner.
+        struct Observation {
+            var time: Double
+            var key: Key
+            var process: ProcessSample
         }
-        var groups: [Key: Group] = [:]
-        for snapshot in history.snapshots where snapshot.time >= latest.time - window {
-            let parents = Dictionary(snapshot.processes.map { ($0.pid, $0) }) { first, _ in first }
+        // The candidates once: then the condition at each sample is cheap.
+        var observations: [Observation] = []
+        var parentsByIndex: [Set<ProcessIdentity>] = []
+        var parentSamples: [ProcessIdentity: ProcessSample] = [:]
+        for snapshot in snapshots[firstIndex...] {
+            let parents = Dictionary(
+                snapshot.processes.lazy.filter { respawners.contains($0.name) }.map { ($0.pid, $0) }
+            ) { first, _ in first }
+            parentsByIndex.append(Set(parents.values.map(\.identity)))
             for process in snapshot.processes + snapshot.exited
-            where process.startMicros >= windowStart && !ignored.contains(process.name) {
+            where process.startMicros >= earliestStart && !ignored.contains(process.name) {
                 guard let parent = parents[process.ppid] else { continue }
-                let key = Key(parent: parent.identity, executable: process.executable)
-                var group = groups[key] ?? Group(parent: parent, newest: process)
-                group.cpu[process.identity] = max(group.cpu[process.identity] ?? 0, process.cpuSeconds ?? 0)
-                if process.startMicros >= group.newest.startMicros { group.newest = process }
-                groups[key] = group
+                parentSamples[parent.identity] = parent
+                observations.append(Observation(
+                    time: snapshot.time, key: Key(parent: parent.identity, executable: process.executable),
+                    process: process
+                ))
             }
         }
 
-        let simulators = Dictionary(latest.simulators.map { ($0.launchd, $0) }) { first, _ in first }
-        // A loop ends with its parent (a simulator shut down): no problem lingers
-        // for the rest of the window with an action on a process that is gone.
-        let alive = Set(latest.processes.map(\.identity))
-        var problems: [Problem] = []
-        for (key, group) in groups where group.cpu.count >= config.loop.minPids && alive.contains(key.parent) {
-            let cpu = group.cpu.values.reduce(0, +) / window * 100
-            guard cpu >= config.loop.cpuPercent else { continue }
-            let name = group.newest.name
-            let device = simulators[key.parent]
-            let action: Problem.Action?
-            let detail: String
-            if let device {
-                action = .stop(.simulator(device))
-                detail = "\(device.displayName) simulator · \(percent(cpu)) CPU"
-            } else {
-                action = group.parent.uid == userID ? .kill(key.parent, name: group.parent.name) : nil
-                detail = "Restarted by \(group.parent.name) · \(percent(cpu)) CPU"
+        /// The groups whose condition holds at `snapshot`, with their CPU percent and
+        /// newest process.
+        func holding(at snapshot: Snapshot, parentsAlive: Set<ProcessIdentity>) -> [Key: (cpu: Double, newest: ProcessSample)] {
+            let windowStart = UInt64(max(0, (snapshot.date.timeIntervalSince1970 - window) * 1e6))
+            var cpu: [Key: [ProcessIdentity: Double]] = [:]
+            var newest: [Key: ProcessSample] = [:]
+            for observation in observations
+            where observation.time >= snapshot.time - window && observation.time <= snapshot.time
+                && observation.process.startMicros >= windowStart && parentsAlive.contains(observation.key.parent) {
+                let process = observation.process
+                cpu[observation.key, default: [:]][process.identity] = max(
+                    cpu[observation.key]?[process.identity] ?? 0, process.cpuSeconds ?? 0
+                )
+                if process.startMicros >= newest[observation.key]?.startMicros ?? 0 { newest[observation.key] = process }
             }
-            problems.append(Problem(
-                key: "loop:\(key.parent.pid):\(key.parent.startMicros):\(key.executable)", kind: .loop,
-                level: .critical, title: "Crash loop: \(name)", detail: detail,
-                culprit: Problem.Culprit(identity: group.newest.identity, name: name, cpuPercent: cpu),
-                action: action
-            ))
+            var result: [Key: (cpu: Double, newest: ProcessSample)] = [:]
+            for (key, processes) in cpu where processes.count >= config.loop.minPids {
+                let percent = processes.values.reduce(0, +) / window * 100
+                if percent >= config.loop.cpuPercent { result[key] = (percent, newest[key]!) }
+            }
+            return result
         }
-        return problems
+
+        // Holds now, then on every earlier sample of the sustain period.
+        var current = holding(at: latest, parentsAlive: parentsByIndex.last ?? [])
+        let offset = firstIndex
+        for index in stride(from: snapshots.count - 2, through: sustainStart, by: -1) where !current.isEmpty {
+            let earlier = holding(at: snapshots[index], parentsAlive: parentsByIndex[index - offset])
+            current = current.filter { earlier[$0.key] != nil }
+        }
+
+        let simulators = Dictionary(latest.simulators.map { ($0.launchd, $0) }) { first, _ in first }
+        return current.map { key, value in
+            let name = value.newest.name
+            let parentName = parentSamples[key.parent]?.name ?? "launchd"
+            let device = simulators[key.parent]
+            return Problem(
+                key: "loop:\(key.parent.pid):\(key.parent.startMicros):\(key.executable)", kind: .loop,
+                level: .critical, title: "Crash loop: \(name)",
+                detail: device.map { "\($0.displayName) simulator · \(percent(value.cpu)) CPU" }
+                    ?? "Restarted by \(parentName) · \(percent(value.cpu)) CPU",
+                culprit: Problem.Culprit(identity: value.newest.identity, name: name, cpuPercent: value.cpu),
+                action: device.map { .stop(.simulator($0)) }
+            )
+        }
+    }
+
+    // MARK: - Gaps
+
+    /// Whether two consecutive samples are more than three intervals apart: the
+    /// sampler was blocked (`sysctl` stalls while a simulator boots), and the rules
+    /// treat the time between as missing data rather than as a quiet period.
+    static func hasGap(_ snapshots: ArraySlice<Snapshot>, config: Config) -> Bool {
+        let limit = 3 * config.sample.intervalSeconds
+        return zip(snapshots, snapshots.dropFirst()).contains { $1.time - $0.time > limit }
     }
 
     // MARK: - Formatting

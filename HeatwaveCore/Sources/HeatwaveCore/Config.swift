@@ -37,6 +37,12 @@ public struct Config: Equatable, Sendable {
         public var windowSeconds: Double = 30
         /// CPU the looping processes use together, percent of one core.
         public var cpuPercent: Double = 30
+        /// How long the condition holds, on every sample, before it is a problem: a
+        /// booting simulator restarts some extensions for a minute or two.
+        public var sustainSeconds: Double = 180
+        /// Executable names of the parents that count: the respawners. A build tool
+        /// that starts many short compilers is not a crash loop.
+        public var parents: [String] = ["launchd_sim", "launchd"]
         public init() {}
     }
 
@@ -125,6 +131,9 @@ extension Config {
         if loop.minPids < 2 { problems.append("loop.min_pids must be at least 2, got \(loop.minPids)") }
         positive(loop.windowSeconds, "loop.window_seconds")
         percent(loop.cpuPercent, "loop.cpu_percent")
+        if !(loop.sustainSeconds >= 0 && loop.sustainSeconds.isFinite) {
+            problems.append("loop.sustain_seconds must be at least 0, got \(format(loop.sustainSeconds))")
+        }
         positive(ps.intervalSeconds, "ps.interval_seconds")
         if !problems.isEmpty { throw ConfigError(problems: problems) }
     }
@@ -193,6 +202,8 @@ extension Config.Loop: Decodable {
         case minPids = "min_pids"
         case windowSeconds = "window_seconds"
         case cpuPercent = "cpu_percent"
+        case sustainSeconds = "sustain_seconds"
+        case parents
     }
 
     public init(from decoder: any Decoder) throws {
@@ -211,6 +222,8 @@ extension Config.Loop: Decodable {
         }
         windowSeconds = try c.decodeIfPresent(Double.self, forKey: .windowSeconds) ?? d.windowSeconds
         cpuPercent = try c.decodeIfPresent(Double.self, forKey: .cpuPercent) ?? d.cpuPercent
+        sustainSeconds = try c.decodeIfPresent(Double.self, forKey: .sustainSeconds) ?? d.sustainSeconds
+        parents = try c.decodeIfPresent([String].self, forKey: .parents) ?? d.parents
     }
 }
 
@@ -277,6 +290,10 @@ extension Config {
         window_seconds: 30,
         // CPU the looping processes use together, percent of one core.
         cpu_percent: 30,
+        // Seconds the condition must hold on every sample before it is a problem.
+        sustain_seconds: 180,
+        // Executable names of the parents that restart a crashed process.
+        parents: ["launchd_sim", "launchd"],
       },
 
       ps: {
