@@ -6,8 +6,10 @@ set -euo pipefail
 #
 #   scripts/crashloop.sh [SECONDS]
 #
-# The children share one executable (perl) and one parent (this script), so
-# heatwave-probe reports "Crash loop: perl", restarted by bash, with Kill bash.
+# The children share one executable (perl) and one parent (this script). Only the
+# parents in loop.parents count, so run the probe or the app with
+# scripts/crashloop.json5, which adds bash: it reports "Crash loop: perl",
+# "Restarted by bash", with no action (only a simulator's launchd_sim has one).
 
 duration="${1:-0}"
 start=$SECONDS

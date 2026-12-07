@@ -27,14 +27,30 @@ evidence while the screen is locked). Every notification post, withdraw and butt
 `scripts/short-heavy.json5` makes the
 heavy-process rule fire after 30 s of `yes > /dev/null`; `scripts/short-heavy-hot.json5`
 also forces the thermal state to serious. `scripts/crashloop.sh [SECONDS]`
-is a synthetic crash loop (perl children under one bash) for the crash-loop rule;
+is a synthetic crash loop (perl children under one bash) for the crash-loop rule; run it
+with `scripts/crashloop.json5`, which adds bash to `loop.parents` (only listed respawners
+count) and shortens the sustain period. That loop has no action: only a simulator's
+`launchd_sim` has one (Shut Down); `launchd` and other parents get none.
 `heatwave-probe --act-on-loop` performs the first crash loop's action once.
+A problem clears only after its condition has failed for `episode.clear_seconds` (60),
+or at once when its process (the heavy process, the loop's respawner) is gone; the
+probe prints the rules' raw result without this hold. The app logs its own CPU once a
+minute (category `Sampler`); the popover footer shows the last minute's average.
 
 While a simulator boots, `sysctl(KERN_PROC_ALL)` (and `/bin/ps`) can block for 10–75 s, so
 samples have gaps; the rules treat a gap of more than three intervals as missing data.
 
 Heavy commands (`xcodebuild`, a full `swift test`) go through `bin/heavy check -- …`,
 the machine-wide queue; run them in the background when the queue may wait.
+
+## Once per Mac (the owner)
+
+- **Notifications**: System Settings > Notifications > Heatwave: allow, style **Alerts**
+  (banners hide the action button). If the prompt was missed or denied, enable it there.
+- **Launch at login**: `bin/install` copies the app to `~/Applications`; on its first
+  launch from there the app registers itself (`SMAppService.mainApp`). If macOS asks, or
+  the popover footer says "needs approval", turn Heatwave on in System Settings >
+  General > Login Items. A copy run from anywhere else never registers.
 
 ## Layout
 
