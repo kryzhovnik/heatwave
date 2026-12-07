@@ -232,7 +232,7 @@ public struct MemoryTotals: Codable, Sendable, Equatable {
     }
 }
 
-/// A row of `/bin/ps -axo pid=,ppid=,rss=,time=,comm=`.
+/// A row of `/bin/ps -o pid=,ppid=,rss=,time=,comm=`.
 public struct PsRow: Sendable, Equatable {
     public var pid: Int32
     public var ppid: Int32
