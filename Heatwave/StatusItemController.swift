@@ -11,25 +11,21 @@ final class StatusItemController: NSObject {
     private let log = Logger(subsystem: "io.samsonov.Heatwave", category: "StatusItem")
     private var level: Level = .normal
     private var appearanceObservation: NSKeyValueObservation?
+    private let model: AppModel
+    private let openConfig: () -> Void
 
     /// Called with true when the popover opens and false when it closes.
     var onPopoverOpenChange: ((Bool) -> Void)?
 
     /// `openConfig` runs after the gear button closes the popover.
     init(model: AppModel, openConfig: @escaping () -> Void) {
+        self.model = model
+        self.openConfig = openConfig
         super.init()
         popover.behavior = .transient
         popover.delegate = self
         // The content's background covers the arrow too.
         popover.hasFullSizeContent = true
-        let popover = popover
-        let view = PopoverView(model: model) {
-            popover.performClose(nil)
-            openConfig()
-        }
-        let hosting = NSHostingController(rootView: view)
-        hosting.sizingOptions = [.preferredContentSize]
-        popover.contentViewController = hosting
 
         if let button = statusItem.button {
             button.target = self
@@ -92,6 +88,17 @@ final class StatusItemController: NSObject {
 
     func showPopover() {
         guard let button = statusItem.button else { return }
+        // The content exists only while the popover is shown: a SwiftUI view kept
+        // while closed still updates on every new state, which cost more CPU than
+        // the sampling itself.
+        let popover = popover
+        let openConfig = openConfig
+        let hosting = NSHostingController(rootView: PopoverView(model: model) {
+            popover.performClose(nil)
+            openConfig()
+        })
+        hosting.sizingOptions = [.preferredContentSize]
+        popover.contentViewController = hosting
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }
@@ -111,6 +118,7 @@ extension StatusItemController: NSPopoverDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
+        popover.contentViewController = nil
         onPopoverOpenChange?(false)
     }
 }
