@@ -49,6 +49,7 @@ import Testing
             "loop:", "min_pids:", "window_seconds:", "sustain_seconds:", "parents:",
             "ps:",
             "episode:", "clear_seconds:",
+            "top:", "window_minutes:",
             "ignore_processes:",
             "debug:", "force_thermal_state:",
         ]
@@ -111,6 +112,15 @@ import Testing
             try Config.parse("{ episode: { clear_seconds: -1 } }")
         }
         #expect(error?.description == "episode.clear_seconds must be at least 0, got -1")
+    }
+
+    @Test func topWindowMinutesIsReadAndMustBePositive() throws {
+        #expect(Config.default.top.windowMinutes == 10)
+        #expect(try Config.parse("{ top: { window_minutes: 2.5 } }").top.windowMinutes == 2.5)
+        let error = #expect(throws: ConfigError.self) {
+            try Config.parse("{ top: { window_minutes: 0 } }")
+        }
+        #expect(error?.description == "top.window_minutes must be greater than 0, got 0")
     }
 
     @Test func validationRejectsNaN() {
