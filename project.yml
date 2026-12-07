@@ -38,4 +38,5 @@ targets:
         CODE_SIGN_IDENTITY: Apple Development
         ENABLE_HARDENED_RUNTIME: true
         ENABLE_APP_SANDBOX: false
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: false
