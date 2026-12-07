@@ -8,6 +8,7 @@ public struct Config: Equatable, Sendable {
     public var loop = Loop()
     public var ps = Ps()
     public var episode = Episode()
+    public var top = Top()
     /// Process names (the `proc_pidpath` basename) that no rule reports.
     public var ignoreProcesses: [String] = []
     public var debug = Debug()
@@ -60,6 +61,12 @@ public struct Config: Equatable, Sendable {
         /// notification is withdrawn: a crash loop that pauses for a few seconds stays
         /// one episode instead of a withdraw and a new post.
         public var clearSeconds: Double = 60
+        public init() {}
+    }
+
+    public struct Top: Equatable, Sendable {
+        /// The popover's Top CPU: average CPU over this many minutes.
+        public var windowMinutes: Double = 10
         public init() {}
     }
 
@@ -147,6 +154,7 @@ extension Config {
         if !(episode.clearSeconds >= 0 && episode.clearSeconds.isFinite) {
             problems.append("episode.clear_seconds must be at least 0, got \(format(episode.clearSeconds))")
         }
+        positive(top.windowMinutes, "top.window_minutes")
         if !problems.isEmpty { throw ConfigError(problems: problems) }
     }
 
@@ -165,7 +173,7 @@ public struct ConfigError: Error, Equatable, Sendable, CustomStringConvertible {
 
 extension Config: Decodable {
     enum CodingKeys: String, CodingKey {
-        case sample, heavy, loop, ps, episode, debug
+        case sample, heavy, loop, ps, episode, top, debug
         case ignoreProcesses = "ignore_processes"
     }
 
@@ -177,6 +185,7 @@ extension Config: Decodable {
         loop = try c.decodeIfPresent(Loop.self, forKey: .loop) ?? d.loop
         ps = try c.decodeIfPresent(Ps.self, forKey: .ps) ?? d.ps
         episode = try c.decodeIfPresent(Episode.self, forKey: .episode) ?? d.episode
+        top = try c.decodeIfPresent(Top.self, forKey: .top) ?? d.top
         ignoreProcesses = try c.decodeIfPresent([String].self, forKey: .ignoreProcesses) ?? d.ignoreProcesses
         debug = try c.decodeIfPresent(Debug.self, forKey: .debug) ?? d.debug
     }
@@ -262,6 +271,17 @@ extension Config.Episode: Decodable {
     }
 }
 
+extension Config.Top: Decodable {
+    enum CodingKeys: String, CodingKey {
+        case windowMinutes = "window_minutes"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        windowMinutes = try c.decodeIfPresent(Double.self, forKey: .windowMinutes) ?? Self().windowMinutes
+    }
+}
+
 extension Config.Debug: Decodable {
     enum CodingKeys: String, CodingKey {
         case forceThermalState = "force_thermal_state"
@@ -330,6 +350,11 @@ extension Config {
         // Seconds a problem's condition must fail before the problem clears and its
         // notification is withdrawn.
         clear_seconds: 60,
+      },
+
+      top: {
+        // Minutes the menu's Top CPU averages over.
+        window_minutes: 10,
       },
 
       // Process names that no rule reports, e.g. ["ffmpeg"].

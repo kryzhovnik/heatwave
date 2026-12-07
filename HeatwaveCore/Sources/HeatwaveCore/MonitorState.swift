@@ -10,8 +10,10 @@ public struct MonitorState: Equatable, Sendable {
     public var memory = MemoryTotals(usedBytes: 0, totalBytes: 0)
     /// Worst first.
     public var problems: [Problem] = []
-    /// The processes with the most CPU and memory, `topCount` each, largest first.
-    public var topCPU: [ProcessSample] = []
+    /// The groups with the most CPU over the last `topCPUMinutes` (`CPUWindow`), and
+    /// the processes with the most memory now; `topCount` each, largest first.
+    public var topCPU: [CPUWindow.Group] = []
+    public var topCPUMinutes: Double = 10
     public var topMemory: [ProcessSample] = []
     /// Why the config file was rejected (the last good config stays in use).
     public var configError: String?
@@ -27,15 +29,16 @@ public struct MonitorState: Equatable, Sendable {
     public init() {}
 
     public init(
-        snapshot: Snapshot, problems: [Problem], configError: String?, psError: String?,
-        selfCPUPercent: Double?
+        snapshot: Snapshot, problems: [Problem], topCPU: [CPUWindow.Group], topCPUMinutes: Double,
+        configError: String?, psError: String?, selfCPUPercent: Double?
     ) {
         thermal = snapshot.thermal
         totalCPUPercent = snapshot.totalCPUPercent
         cpuCount = snapshot.cpuCount
         memory = snapshot.memory
         self.problems = problems
-        topCPU = Self.top(snapshot.processes) { $0.cpuPercent }
+        self.topCPU = topCPU
+        self.topCPUMinutes = topCPUMinutes
         topMemory = Self.top(snapshot.processes) { $0.memoryBytes }
         self.configError = configError
         self.psError = psError
@@ -57,5 +60,13 @@ public struct MonitorState: Equatable, Sendable {
             if best.count > topCount { best.removeLast() }
         }
         return best.map { processes[$0.index] }
+    }
+
+    /// "Top CPU · 10 min".
+    public var topCPUTitle: String { Self.topCPUTitle(minutes: topCPUMinutes) }
+
+    public static func topCPUTitle(minutes: Double) -> String {
+        let text = minutes == minutes.rounded() ? String(Int(minutes)) : String(minutes)
+        return "Top CPU · \(text) min"
     }
 }
