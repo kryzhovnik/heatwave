@@ -238,15 +238,23 @@ extension Problem {
         kind == .heat ? "Heat" : titleParts.heading
     }
 
-    /// The grey line under the header: who the problem is about.
+    /// The grey line under the header: who the problem is about ("PosterBoard on
+    /// iPhone 18 Pro" for a simulator's crash loop).
     var summary: String {
-        kind == .heat ? detail : titleParts.subject
+        if kind == .heat { return detail }
+        return device.map { "\(titleParts.subject) on \($0)" } ?? titleParts.subject
     }
 
     /// The name in the problem's row.
     var rowName: String {
         if kind == .heat { return culprit.map { "Heat · \($0.name)" } ?? "Heat" }
-        return titleParts.subject
+        return device.map { "\(titleParts.subject) · \($0)" } ?? titleParts.subject
+    }
+
+    /// The simulator a crash loop runs on.
+    private var device: String? {
+        guard case let .stop(.simulator(device)) = action else { return nil }
+        return device.displayName
     }
 
     private var titleParts: (heading: String, subject: String) {
