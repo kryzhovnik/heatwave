@@ -28,6 +28,10 @@ public struct Problem: Equatable, Sendable, Identifiable {
     public var culprit: Culprit?
     /// Nil when there is nothing the user can do (the culprit is not their process).
     public var action: Action?
+    /// The process whose exit ends the problem at once, without the hold of
+    /// `episode.clear_seconds`: the heavy process, the crash loop's respawner. Nil
+    /// for heat.
+    public var subject: ProcessIdentity?
 
     public var id: String { key }
 
@@ -39,7 +43,7 @@ public struct Problem: Equatable, Sendable, Identifiable {
 
     public init(
         key: String, kind: Kind, level: Level, title: String, detail: String,
-        culprit: Culprit? = nil, action: Action? = nil
+        culprit: Culprit? = nil, action: Action? = nil, subject: ProcessIdentity? = nil
     ) {
         self.key = key
         self.kind = kind
@@ -48,6 +52,7 @@ public struct Problem: Equatable, Sendable, Identifiable {
         self.detail = detail
         self.culprit = culprit
         self.action = action
+        self.subject = subject
     }
 
     public struct Culprit: Equatable, Sendable {
@@ -97,4 +102,9 @@ public struct Problem: Equatable, Sendable, Identifiable {
 extension [Problem] {
     /// The level of the worst problem; normal when there is none.
     public var level: Level { map(\.level).max() ?? .normal }
+
+    /// Worst first; by key within a level, so the order is stable between ticks.
+    public func worstFirst() -> [Problem] {
+        sorted { ($0.level, $1.key) > ($1.level, $0.key) }
+    }
 }

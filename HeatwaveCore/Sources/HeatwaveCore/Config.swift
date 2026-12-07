@@ -7,6 +7,7 @@ public struct Config: Equatable, Sendable {
     public var heavy = Heavy()
     public var loop = Loop()
     public var ps = Ps()
+    public var episode = Episode()
     /// Process names (the `proc_pidpath` basename) that no rule reports.
     public var ignoreProcesses: [String] = []
     public var debug = Debug()
@@ -51,6 +52,14 @@ public struct Config: Equatable, Sendable {
         /// It also runs on every sample while the popover is open or the Mac is hot
         /// (thermal state serious or critical).
         public var intervalSeconds: Double = 30
+        public init() {}
+    }
+
+    public struct Episode: Equatable, Sendable {
+        /// How long a problem's condition must fail before the problem clears and its
+        /// notification is withdrawn: a crash loop that pauses for a few seconds stays
+        /// one episode instead of a withdraw and a new post.
+        public var clearSeconds: Double = 60
         public init() {}
     }
 
@@ -135,6 +144,9 @@ extension Config {
             problems.append("loop.sustain_seconds must be at least 0, got \(format(loop.sustainSeconds))")
         }
         positive(ps.intervalSeconds, "ps.interval_seconds")
+        if !(episode.clearSeconds >= 0 && episode.clearSeconds.isFinite) {
+            problems.append("episode.clear_seconds must be at least 0, got \(format(episode.clearSeconds))")
+        }
         if !problems.isEmpty { throw ConfigError(problems: problems) }
     }
 
@@ -153,7 +165,7 @@ public struct ConfigError: Error, Equatable, Sendable, CustomStringConvertible {
 
 extension Config: Decodable {
     enum CodingKeys: String, CodingKey {
-        case sample, heavy, loop, ps, debug
+        case sample, heavy, loop, ps, episode, debug
         case ignoreProcesses = "ignore_processes"
     }
 
@@ -164,6 +176,7 @@ extension Config: Decodable {
         heavy = try c.decodeIfPresent(Heavy.self, forKey: .heavy) ?? d.heavy
         loop = try c.decodeIfPresent(Loop.self, forKey: .loop) ?? d.loop
         ps = try c.decodeIfPresent(Ps.self, forKey: .ps) ?? d.ps
+        episode = try c.decodeIfPresent(Episode.self, forKey: .episode) ?? d.episode
         ignoreProcesses = try c.decodeIfPresent([String].self, forKey: .ignoreProcesses) ?? d.ignoreProcesses
         debug = try c.decodeIfPresent(Debug.self, forKey: .debug) ?? d.debug
     }
@@ -238,6 +251,17 @@ extension Config.Ps: Decodable {
     }
 }
 
+extension Config.Episode: Decodable {
+    enum CodingKeys: String, CodingKey {
+        case clearSeconds = "clear_seconds"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        clearSeconds = try c.decodeIfPresent(Double.self, forKey: .clearSeconds) ?? Self().clearSeconds
+    }
+}
+
 extension Config.Debug: Decodable {
     enum CodingKeys: String, CodingKey {
         case forceThermalState = "force_thermal_state"
@@ -300,6 +324,12 @@ extension Config {
         // Seconds between two reads of root processes' CPU with /bin/ps. It also
         // runs on every sample while the menu is open or the Mac is hot.
         interval_seconds: 30,
+      },
+
+      episode: {
+        // Seconds a problem's condition must fail before the problem clears and its
+        // notification is withdrawn.
+        clear_seconds: 60,
       },
 
       // Process names that no rule reports, e.g. ["ffmpeg"].

@@ -14,7 +14,7 @@ public enum Rules {
         if let heat = heat(latest, ignored: ignored, userID: userID) { problems.append(heat) }
         problems += heavy(history, latest: latest, config: config, ignored: ignored, now: now, userID: userID)
         problems += crashLoop(history, latest: latest, config: config, ignored: ignored)
-        return problems.sorted { ($0.level, $1.key) > ($1.level, $0.key) }
+        return problems.worstFirst()
     }
 
     // MARK: - Rule 1: heat
@@ -72,7 +72,8 @@ public enum Rules {
                 title: "Heavy process: \(process.name)",
                 detail: "\(percent(average)) CPU for \(minutes(window))",
                 culprit: Problem.Culprit(identity: identity, name: process.name, cpuPercent: average),
-                action: process.uid == userID ? .kill(identity, name: process.name) : nil
+                action: process.uid == userID ? .kill(identity, name: process.name) : nil,
+                subject: identity
             ))
         }
         return problems
@@ -210,7 +211,8 @@ public enum Rules {
                 detail: device.map { "\($0.displayName) simulator · \(percent(value.cpu)) CPU" }
                     ?? "Restarted by \(parentName) · \(percent(value.cpu)) CPU",
                 culprit: Problem.Culprit(identity: value.newest.identity, name: name, cpuPercent: value.cpu),
-                action: device.map { .stop(.simulator($0)) }
+                action: device.map { .stop(.simulator($0)) },
+                subject: key.parent
             )
         }
     }

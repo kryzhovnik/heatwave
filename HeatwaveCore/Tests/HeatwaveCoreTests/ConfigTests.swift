@@ -48,6 +48,7 @@ import Testing
             "heavy:", "minutes:",
             "loop:", "min_pids:", "window_seconds:", "sustain_seconds:", "parents:",
             "ps:",
+            "episode:", "clear_seconds:",
             "ignore_processes:",
             "debug:", "force_thermal_state:",
         ]
@@ -101,6 +102,15 @@ import Testing
             "heavy.cpu_percent must be greater than 0 and at most 100, got 120",
             "loop.min_pids must be at least 2, got 1",
         ])
+    }
+
+    @Test func episodeClearSecondsIsReadAndMayBeZero() throws {
+        #expect(Config.default.episode.clearSeconds == 60)
+        #expect(try Config.parse("{ episode: { clear_seconds: 0 } }").episode.clearSeconds == 0)
+        let error = #expect(throws: ConfigError.self) {
+            try Config.parse("{ episode: { clear_seconds: -1 } }")
+        }
+        #expect(error?.description == "episode.clear_seconds must be at least 0, got -1")
     }
 
     @Test func validationRejectsNaN() {

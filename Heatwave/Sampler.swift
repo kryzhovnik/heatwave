@@ -5,12 +5,13 @@ import HeatwaveCore
 ///
 /// Each tick reloads the config if its file changed (a rejected file keeps the last
 /// good config, and its error goes to the UI), samples every process, evaluates the
-/// rules and publishes a `MonitorState`. One loop task at a time: a tick never
-/// overlaps the next.
+/// rules, holds each problem through `Episodes` and publishes a `MonitorState`. One
+/// loop task at a time: a tick never overlaps the next.
 actor Sampler {
     private var store: ConfigStore
     private var collector: SnapshotCollector
     private var popoverOpen = false
+    private var episodes = Episodes()
     private var loop: Task<Void, Never>?
     private let selfCost = SelfCost()
     private let userID = getuid()
@@ -67,8 +68,9 @@ actor Sampler {
             collector.parameters = parameters()
         }
         let snapshot = collector.tick()
-        let problems = Rules.evaluate(
-            history: collector.history, config: store.config, now: snapshot.time, userID: userID
+        let problems = episodes.update(
+            Rules.evaluate(history: collector.history, config: store.config, now: snapshot.time, userID: userID),
+            latest: snapshot, clearSeconds: store.config.episode.clearSeconds
         )
         return MonitorState(
             snapshot: snapshot, problems: problems, configError: store.error,

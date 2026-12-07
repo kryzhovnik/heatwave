@@ -2,7 +2,8 @@ import Foundation
 
 /// Decides which notifications to post and withdraw, one per problem episode.
 ///
-/// An episode is the time a problem key stays in the evaluated problems. A key that
+/// An episode is the time a problem key stays in the problems it is given (the
+/// rules' result, held by `Episodes` for `episode.clear_seconds`). A key that
 /// appears is posted once; while it stays, changes to its level or text post nothing;
 /// when it disappears, its notification is withdrawn, and the next appearance is a
 /// new episode. Pure: the app's notification wrapper performs the effects.
