@@ -115,12 +115,12 @@ extension StatusItemController: NSMenuDelegate {
         // closed still updates on every new state, which cost more CPU than the
         // sampling itself.
         let openConfig = openConfig
-        let view = NSHostingView(rootView: PopoverView(model: model) { [weak self] in
+        let view = MenuItemHostingView(rootView: PopoverView(model: model) { [weak self] in
             self?.close()
             openConfig()
         })
         view.sizingOptions = [.intrinsicContentSize]
-        view.frame.size = view.fittingSize
+        view.setFrameSize(view.fittingSize)
         contentItem.view = view
         onPopoverOpenChange?(true)
     }
@@ -128,5 +128,23 @@ extension StatusItemController: NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) {
         contentItem.view = nil
         onPopoverOpenChange?(false)
+    }
+}
+
+/// A hosting view for a menu item that keeps its frame at the content's size while
+/// the menu is open (a problem row, the top lists after the first sample) and asks
+/// the menu to lay out again; a plain `NSHostingView` keeps the size it opened with
+/// and the menu scrolls.
+private final class MenuItemHostingView<Content: View>: NSHostingView<Content> {
+    override func invalidateIntrinsicContentSize() {
+        super.invalidateIntrinsicContentSize()
+        // After this layout pass: resizing from inside it would re-enter layout.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let size = fittingSize
+            guard size != frame.size else { return }
+            setFrameSize(size)
+            if let item = enclosingMenuItem { item.menu?.itemChanged(item) }
+        }
     }
 }
