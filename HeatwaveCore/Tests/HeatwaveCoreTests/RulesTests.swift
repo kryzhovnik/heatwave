@@ -237,3 +237,35 @@ private func evaluate(_ history: ProcessHistory, _ config: Config = .default) ->
         #expect(MonitorState().level == .normal)
     }
 }
+
+@Suite struct ProblemNotificationTests {
+    let device = SimDevice(
+        udid: "C2097C5F", name: "iPhone 18 Pro",
+        launchd: ProcessIdentity(pid: 7, startMicros: 70)
+    )
+
+    @Test func usesTheProblemTextsAndKeyAndTheActionButton() {
+        let problem = Problem(
+            key: "heavy:42:42000", kind: .heavy, level: .warning, title: "Heavy process: yes",
+            detail: "100% CPU for 30 s", action: .kill(ProcessIdentity(pid: 42, startMicros: 42000), name: "yes")
+        )
+        let notification = problem.notification
+        #expect(notification.identifier == "heavy:42:42000")
+        #expect(notification.title == "Heavy process: yes")
+        #expect(notification.body == "100% CPU for 30 s")
+        #expect(notification.button == ProblemNotification.Button(categoryID: "action:Kill yes", title: "Kill yes"))
+    }
+
+    @Test func aSimulatorLoopGetsTheShortShutDownButton() {
+        let problem = Problem(
+            key: "loop:7:70:PosterBoard", kind: .loop, level: .critical, title: "Crash loop: PosterBoard",
+            detail: "iPhone 18 Pro simulator · 44% CPU", action: .stop(.simulator(device))
+        )
+        #expect(problem.notification.button == ProblemNotification.Button(categoryID: "action:Shut Down", title: "Shut Down"))
+    }
+
+    @Test func noActionNoButton() {
+        let problem = Problem(key: "heat", kind: .heat, level: .warning, title: "Thermal state: Fair", detail: "")
+        #expect(problem.notification.button == nil)
+    }
+}
