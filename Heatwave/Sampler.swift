@@ -1,5 +1,6 @@
 import Foundation
 import HeatwaveCore
+import OSLog
 
 /// Samples the Mac on one loop and publishes what the app shows.
 ///
@@ -13,7 +14,9 @@ actor Sampler {
     private var popoverOpen = false
     private var episodes = Episodes()
     private var loop: Task<Void, Never>?
-    private let selfCost = SelfCost()
+    private var selfCost = SelfCost()
+    private var lastSelfCostLog: Double?
+    private let log = Logger(subsystem: "io.samsonov.Heatwave", category: "Sampler")
     private let userID = getuid()
     private let publish: @MainActor @Sendable (MonitorState) -> Void
 
@@ -72,10 +75,27 @@ actor Sampler {
             Rules.evaluate(history: collector.history, config: store.config, now: snapshot.time, userID: userID),
             latest: snapshot, clearSeconds: store.config.episode.clearSeconds
         )
+        let recent = selfCost.recent()
+        logSelfCost(recent, now: snapshot.time)
         return MonitorState(
             snapshot: snapshot, problems: problems, configError: store.error,
-            psError: collector.psError, selfCPUPercent: selfCost.read()?.totalPercent
+            psError: collector.psError, selfCPUPercent: recent?.totalPercent
         )
+    }
+
+    /// Once a minute: the record of Heatwave's own cost (`log show … category
+    /// Sampler`), over the last minute and since launch.
+    private func logSelfCost(_ recent: SelfCost.Reading?, now: Double) {
+        guard let recent, now - (lastSelfCostLog ?? selfCost.startTime) >= 60,
+              let total = selfCost.read() else { return }
+        lastSelfCostLog = now
+        func format(_ value: Double) -> String { String(format: "%.2f%%", value) }
+        log.notice("""
+            self-cost last \(Int(recent.elapsedSeconds.rounded()), privacy: .public) s: \
+            own \(format(recent.ownPercent), privacy: .public) + children \(format(recent.childrenPercent), privacy: .public); \
+            since launch (\(Int(total.elapsedSeconds), privacy: .public) s): \
+            own \(format(total.ownPercent), privacy: .public) + children \(format(total.childrenPercent), privacy: .public)
+            """)
     }
 
     private func parameters() -> SamplingParameters {

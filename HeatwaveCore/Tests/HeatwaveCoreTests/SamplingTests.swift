@@ -410,3 +410,26 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
         #expect(SystemLibprocReader.displayName(path: "/2.0") == "2.0")
     }
 }
+
+@Suite struct SelfCostTests {
+    @Test func recentAveragesOverTheLastWindowOnly() throws {
+        var cost = SelfCost()
+        let start = cost.startTime
+        #expect(cost.recent(seconds: 60, now: start + 0.1) == nil)
+        for second in stride(from: 10.0, through: 100, by: 10) {
+            _ = cost.recent(seconds: 60, now: start + second)
+        }
+        // The calls at 50 s and later are kept: the window from 50 s to 110 s.
+        let reading = cost.recent(seconds: 60, now: start + 110)
+        #expect(reading?.elapsedSeconds == 60)
+        // `read` stays the average since init.
+        #expect(try #require(cost.read(now: start + 110)).elapsedSeconds == 110)
+    }
+
+    @Test func recentIsSinceInitWhileYoungerThanTheWindow() throws {
+        var cost = SelfCost()
+        _ = cost.recent(seconds: 60, now: cost.startTime + 10)
+        let reading = cost.recent(seconds: 60, now: cost.startTime + 20)
+        #expect(reading?.elapsedSeconds == 20)
+    }
+}
