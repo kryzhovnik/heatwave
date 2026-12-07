@@ -118,19 +118,47 @@ struct PopoverView: View {
     // MARK: - Top CPU, Top Memory
 
     private func tops(_ state: MonitorState) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            top(state.topCPUTitle, state.topCPU.map { ($0.name, Rules.percent($0.percent)) })
-            top("Top Memory", state.topMemory.map { ($0.name, Format.bytes($0.memoryBytes ?? 0)) })
+        let window = model.topWindow
+        let cpu = window.map { state.topCPU(minutes: $0) } ?? []
+        return VStack(alignment: .leading, spacing: 10) {
+            top("Top CPU", cpu.map { ($0.name, Rules.percent($0.percent)) }) {
+                if let window, state.topWindows.count > 1 {
+                    windowSwitcher(state.topWindows, selected: window)
+                }
+            }
+            top("Top Memory", state.topMemory.map { ($0.name, Format.bytes($0.memoryBytes ?? 0)) }) {}
         }
         .padding(EdgeInsets(top: 4, leading: 12, bottom: 6, trailing: 12))
     }
 
-    /// A title and its rows, a name and a value each.
-    private func top(_ title: String, _ rows: [(name: String, value: String)]) -> some View {
+    /// The `1m · 5m · 10m` switcher of Top CPU: a click shows that window's top at
+    /// once (every window's top is in the state) and the menu stays open.
+    private func windowSwitcher(_ windows: [Double], selected: Double) -> some View {
+        Picker("Top CPU window", selection: Binding(get: { selected }, set: { model.selectTopWindow($0) })) {
+            ForEach(windows, id: \.self) { minutes in
+                Text(Config.Top.label(minutes: minutes)).tag(minutes)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.mini)
+        .fixedSize()
+        .help("Minutes Top CPU averages over")
+    }
+
+    /// A title with an optional control at its right end, and its rows, a name and a
+    /// value each.
+    private func top(
+        _ title: String, _ rows: [(name: String, value: String)], @ViewBuilder accessory: () -> some View
+    ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                accessory()
+            }
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 HStack(spacing: 8) {
                     Text(row.name)

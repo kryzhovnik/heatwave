@@ -1,5 +1,6 @@
-import Observation
+import Foundation
 import HeatwaveCore
+import Observation
 
 /// What the UI shows, published by the `Sampler`.
 @MainActor @Observable
@@ -12,6 +13,29 @@ final class AppModel {
     @ObservationIgnored var actionHandler: (@MainActor (Problem.Action) -> Void)?
 
     var level: Level { state.level }
+
+    /// The Top CPU window picked in the switcher, minutes; kept in UserDefaults
+    /// (`topWindowMinutes`), never in the config file.
+    private(set) var storedTopWindow: Double? = AppModel.readStoredTopWindow()
+
+    /// The Top CPU window shown: the stored one when the config still has it, else
+    /// the largest; nil before the first state.
+    var topWindow: Double? {
+        Config.Top.selection(stored: storedTopWindow, windows: state.topWindows)
+    }
+
+    /// The switcher's click.
+    func selectTopWindow(_ minutes: Double) {
+        storedTopWindow = minutes
+        UserDefaults.standard.set(minutes, forKey: Self.topWindowKey)
+    }
+
+    private static let topWindowKey = "topWindowMinutes"
+
+    private static func readStoredTopWindow() -> Double? {
+        let defaults = UserDefaults.standard
+        return defaults.object(forKey: topWindowKey) == nil ? nil : defaults.double(forKey: topWindowKey)
+    }
 
     /// Assigns only a changed state, so observers do not run for nothing.
     func update(_ state: MonitorState) {
