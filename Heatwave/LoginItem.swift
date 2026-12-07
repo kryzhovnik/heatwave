@@ -5,9 +5,9 @@ import ServiceManagement
 /// Launch at login through `SMAppService.mainApp`.
 ///
 /// Registers only when the app runs from `~/Applications` (where `bin/install` puts
-/// it), so a build run from `build/` never becomes the login item. Registers once:
-/// when the user turns it off in System Settings the status is no longer
-/// `notRegistered`, and the app leaves it off.
+/// it), so a build run from `build/` never becomes the login item. Registers while
+/// not registered; when the user turns it off in System Settings the status is
+/// `requiresApproval`, and the app leaves it off.
 @MainActor
 enum LoginItem {
     private static let log = Logger(subsystem: "io.samsonov.Heatwave", category: "LoginItem")
@@ -21,7 +21,10 @@ enum LoginItem {
             return "Open at login: off (not in ~/Applications)"
         }
         let service = SMAppService.mainApp
-        if service.status == .notRegistered {
+        // A never-registered app can read as `notFound` as well as `notRegistered`.
+        let before = service.status
+        if before == .notRegistered || before == .notFound {
+            log.notice("registering (status \(name(before), privacy: .public))")
             do {
                 try service.register()
             } catch {
