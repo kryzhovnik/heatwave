@@ -38,8 +38,8 @@ public struct Config: Equatable, Sendable {
         public var windowSeconds: Double = 30
         /// CPU the looping processes use together, percent of one core.
         public var cpuPercent: Double = 30
-        /// How long the condition holds, on every sample, before it is a problem: a
-        /// booting simulator restarts some extensions for a minute or two.
+        /// The period the restarts and CPU are averaged over (at least one window):
+        /// a booting simulator restarts some extensions for a minute or two.
         public var sustainSeconds: Double = 180
         /// Executable names of the parents that count: the respawners. A build tool
         /// that starts many short compilers is not a crash loop.
@@ -314,7 +314,7 @@ extension Config {
         window_seconds: 30,
         // CPU the looping processes use together, percent of one core.
         cpu_percent: 30,
-        // Seconds the condition must hold on every sample before it is a problem.
+        // Seconds the restarts and CPU are averaged over before it is a problem.
         sustain_seconds: 180,
         // Executable names of the parents that restart a crashed process.
         parents: ["launchd_sim", "launchd"],

@@ -36,18 +36,35 @@ private func snapshot(
 }
 
 /// Every 2 s through `through`: a child restarted every `every` seconds that uses
-/// `cpuPerLife` seconds of CPU over its life of `life` seconds.
+/// `cpuPerLife` seconds of CPU over its life of `life` seconds. A child that exited
+/// since the previous sample is in `exited` with all its CPU, as the fast poll of a
+/// simulator's children reports it.
 private func loop(
     through: Double, every: Double = 5, life: Double = 3, cpuPerLife: Double, parent: ProcessSample = launchd,
     simulators: [SimDevice] = [device], name: String = "PosterBoard"
 ) -> [Snapshot] {
     stride(from: 0.0, through: through, by: 2).map { time in
-        let alive = stride(from: 0.0, through: time, by: every).enumerated().compactMap { index, start in
-            time - start < life
-                ? child(Int32(1000 + index), start: start, cpu: cpuPerLife * (time - start) / life, name: name, parent: parent)
-                : nil
+        var alive: [ProcessSample] = []
+        var exited: [ProcessSample] = []
+        for (index, start) in stride(from: 0.0, through: time, by: every).enumerated() {
+            let pid = Int32(1000 + index)
+            if time - start < life {
+                alive.append(child(pid, start: start, cpu: cpuPerLife * (time - start) / life, name: name, parent: parent))
+            } else if start + life > time - 2 {
+                exited.append(child(pid, start: start, cpu: cpuPerLife, name: name, parent: parent))
+            }
         }
-        return snapshot(time, [parent] + alive, simulators: simulators)
+        return snapshot(time, [parent] + alive, exited: exited, simulators: simulators)
+    }
+}
+
+/// The snapshots with each child (in `processes` and `exited`) changed or removed.
+private func editChildren(_ snapshots: [Snapshot], _ edit: (ProcessSample) -> ProcessSample?) -> [Snapshot] {
+    snapshots.map { snapshot in
+        var edited = snapshot
+        edited.processes = snapshot.processes.compactMap { $0.ppid == launchd.pid ? edit($0) : $0 }
+        edited.exited = snapshot.exited.compactMap(edit)
+        return edited
     }
 }
 
@@ -63,12 +80,24 @@ private func evaluate(_ snapshots: [Snapshot], _ config: Config = instant) -> [P
     return Rules.evaluate(history: history, config: config, now: history.latest!.time, userID: me)
 }
 
+/// The times of the snapshots at which the rules report a problem, replayed one by one.
+private func replay(_ snapshots: [Snapshot], _ config: Config) -> [Double] {
+    var history = ProcessHistory(windowSeconds: 400)
+    return snapshots.compactMap { snapshot in
+        history.append(snapshot)
+        return Rules.evaluate(history: history, config: config, now: snapshot.time, userID: me).isEmpty ? nil : snapshot.time
+    }
+}
+
+/// A hand-built process's start, in the snapshots' monotonic seconds.
+private func start(of process: ProcessSample) -> Double { Double(process.startMicros) / 1e6 - epoch }
+
 @Suite struct CrashLoopRuleTests {
     @Test func simulatorLoopIsCriticalAndShutsTheDeviceDown() throws {
-        // A new PosterBoard every 5 s, 2.4 s of CPU each: 6 in 30 s, ~48% CPU.
-        // Defaults: the condition holds from ~15 s, the problem waits for 180 s more.
-        #expect(evaluate(loop(through: 190, cpuPerLife: 3), .default).isEmpty)
-        #expect(evaluate(loop(through: 230, cpuPerLife: 3), .default).count == 1)
+        // A new PosterBoard every 5 s, 3 s of CPU each: 6 in 30 s, 60% CPU.
+        // Defaults: averaged over 180 s, judged once 80% of it (144 s) is sampled.
+        #expect(evaluate(loop(through: 140, cpuPerLife: 3), .default).isEmpty)
+        #expect(evaluate(loop(through: 150, cpuPerLife: 3), .default).count == 1)
         let problems = evaluate(loop(through: 60, cpuPerLife: 3))
         let loop = try #require(problems.first)
         #expect(problems.count == 1)
@@ -150,49 +179,70 @@ private func evaluate(_ snapshots: [Snapshot], _ config: Config = instant) -> [P
         #expect(loop.action == nil)
     }
 
-    @Test func firesOnlyAfterHoldingForTheSustainPeriod() throws {
+    @Test func firesOnceMostOfTheSustainPeriodIsSampled() throws {
         var config = Config.default
         config.loop.sustainSeconds = 60
-        let snapshots = loop(through: 150, cpuPerLife: 3)
-        var history = ProcessHistory(windowSeconds: 400)
-        var firing: [Double] = []
-        for snapshot in snapshots {
-            history.append(snapshot)
-            if !Rules.evaluate(history: history, config: config, now: snapshot.time, userID: me).isEmpty {
-                firing.append(snapshot.time)
-            }
-        }
-        // The condition first holds once 4 restarts fall in a window (~15 s in);
-        // the problem waits 60 s more.
+        let firing = replay(loop(through: 150, cpuPerLife: 3), config)
+        // Judged from 48 s (80% of 60 s); the loop runs from the start.
         let first = try #require(firing.first)
-        #expect(first >= 60 + 15)
-        #expect(first <= 60 + 30)
+        #expect(first >= 48)
+        #expect(first <= 52)
         #expect(firing.last == 150)
     }
 
-    @Test func aBreakInTheConditionRestartsTheSustainPeriod() {
+    @Test func aDipBelowTheThresholdDoesNotRestartTheCount() {
+        // The broken simulator's PosterBoard runs near the 30% threshold: for 30 s the
+        // restarts use 1 s of CPU each (20%), otherwise 2.4 s (48%). Every sample of
+        // the last 180 s did not hold, but the average did.
+        let snapshots = editChildren(loop(through: 400, cpuPerLife: 2.4)) { process in
+            var process = process
+            if (200..<230).contains(start(of: process)), let cpu = process.cpuSeconds { process.cpuSeconds = cpu / 2.4 }
+            return process
+        }
+        let firing = replay(snapshots, .default)
+        // Judged from 144 s (80% of 180 s), then on every sample through the dip.
+        #expect(firing == Array(stride(from: 144.0, through: 400, by: 2)))
+    }
+
+    @Test func aPauseLowersTheAverageBelowTheThreshold() {
         var config = Config.default
         config.loop.sustainSeconds = 60
-        // The loop pauses from 60 s to 100 s: at 100 + 60 it has not held for 60 s yet.
-        let snapshots = loop(through: 150, cpuPerLife: 3).map { snapshot in
-            var paused = snapshot
-            paused.processes = snapshot.processes.filter { process in
-                let start = Double(process.startMicros) / 1e6 - epoch
-                return process.name != "PosterBoard" || !(60..<100).contains(start)
-            }
-            return paused
-        }
+        // No PosterBoard starts from 110 s on: at 150 s the last 60 s hold 4 starts.
+        let snapshots = editChildren(loop(through: 150, cpuPerLife: 3)) { start(of: $0) < 110 ? $0 : nil }
         #expect(evaluate(snapshots, config).isEmpty)
     }
 
+    @Test func aBootTransientDoesNotFire() {
+        // The healthy iPhone 18 Pro Max, run 1 of ticket 06: MercuryPosterExtension
+        // restarted 6 times in 30 s at ~60% CPU during the boot, then stopped. Over
+        // 180 s that is 1 start per 30 s at 10% CPU.
+        let snapshots = editChildren(loop(through: 400, cpuPerLife: 3, name: "MercuryPosterExtension")) {
+            (100..<130).contains(start(of: $0)) ? $0 : nil
+        }
+        #expect(replay(snapshots, .default).isEmpty)
+    }
+
     @Test func aGapBetweenSamplesIsMissingData() {
-        // The sampler was blocked for 40 s (sysctl stalls while a simulator boots).
+        // The sampler was blocked for 40 s (sysctl stalls while a simulator boots):
+        // too little of the period is sampled to judge it.
         let snapshots = loop(through: 60, cpuPerLife: 3).filter { !(10..<50).contains($0.time) }
         #expect(evaluate(snapshots).isEmpty)
         var config = Config.default
         config.loop.sustainSeconds = 60
         let longer = loop(through: 150, cpuPerLife: 3).filter { !(100..<140).contains($0.time) }
         #expect(evaluate(longer, config).isEmpty)
+    }
+
+    @Test func aShortGapIsLeftOutOfTheAverage() throws {
+        // A 32 s gap in 180 s leaves 148 s sampled: the loop still fires, and the
+        // restarts the gap hid do not lower the average.
+        let snapshots = loop(through: 300, cpuPerLife: 3).filter { !(200..<230).contains($0.time) }
+        let problem = try #require(evaluate(snapshots, .default).first)
+        // Close to the 60% without the gap: the child that exited during it keeps only
+        // the CPU of its last reading.
+        #expect(problem.culprit.map { (55...60).contains($0.cpuPercent) } == true)
+        // A 38 s gap leaves 142 s: not judged.
+        #expect(evaluate(loop(through: 300, cpuPerLife: 3).filter { !(200..<236).contains($0.time) }, .default).isEmpty)
     }
 
     @Test func ignoredExecutableNeverFires() {
@@ -381,17 +431,36 @@ private final class Calls: @unchecked Sendable {
         #expect(evaluate(yes(), .default).map(\.kind) == [.heavy])
     }
 
-    @Test func aGapInTheHeavyWindowIsMissingData() {
-        // The sampler was blocked for 40 s; the reading after the gap averages over it.
-        #expect(evaluate(yes(skipping: 200..<240), .default).isEmpty)
-        // Once the gap leaves the window, the rule judges again.
-        #expect(evaluate(yes(skipping: 20..<60), .default).map(\.kind) == [.heavy])
+    @Test func aShortGapInTheHeavyWindowIsLeftOut() {
+        // The sampler was blocked for 42 s: 258 s of 300 are sampled, enough to judge.
+        #expect(evaluate(yes(skipping: 200..<240), .default).map(\.kind) == [.heavy])
     }
 
-    @Test func gapIsMoreThanThreeIntervals() {
+    @Test func aLongGapInTheHeavyWindowIsMissingData() {
+        // 72 s blocked: 228 s of 300 sampled, less than 80%.
+        #expect(evaluate(yes(skipping: 200..<270), .default).isEmpty)
+        // Once the gap leaves the window, the rule judges again.
+        #expect(evaluate(yes(skipping: 20..<90), .default).map(\.kind) == [.heavy])
+    }
+
+    @Test func coverageLeavesOutStepsOfMoreThanThreeIntervals() {
         let config = Config.default  // 2 s interval
-        let times = { (times: [Double]) in times.map { snapshot($0, [], simulators: []) }[...] }
-        #expect(!Rules.hasGap(times([0, 2, 8]), config: config))
-        #expect(Rules.hasGap(times([0, 2, 8.5]), config: config))
+        let snapshots = { (times: [Double]) in times.map { snapshot($0, [], simulators: []) } }
+        #expect(Rules.Coverage(snapshots([0, 2, 8]), from: 0, config: config).seconds(from: 0, to: 8) == 8)
+        let gap = Rules.Coverage(snapshots([0, 2, 8.5, 10]), from: 1, config: config)
+        #expect(gap.seconds(from: 1, to: 10) == 2.5)
+        #expect(gap.contains(micros: micros(1.5)))
+        #expect(!gap.contains(micros: micros(5)))
+        #expect(gap.contains(micros: micros(9)))
+        // Time before the first sample is missing too.
+        #expect(Rules.Coverage(snapshots([5, 7]), from: 0, config: config).seconds(from: 0, to: 7) == 2)
+    }
+
+    @Test func coverageLeavesOutSleep() {
+        // The monotonic clock stops while the Mac sleeps; the wall clock does not.
+        var asleep = [snapshot(0, [], simulators: []), snapshot(2, [], simulators: [])]
+        asleep[1].date += 3_600
+        #expect(Rules.Coverage(asleep, from: 0, config: .default).seconds(from: 0, to: 2) == 0)
     }
 }
+

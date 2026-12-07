@@ -33,7 +33,8 @@ import Testing
     @Test func posterBoardLoopFiresAfterTheSustainPeriod() throws {
         let ticks = Self.replay(.default)
         let first = try #require(ticks.first { !$0.problems.isEmpty })
-        // The condition holds from ~2 min after boot; the problem waits 3 min more.
+        // The loop starts ~2 min after boot; the 180 s average crosses the thresholds
+        // once 144 s of it are sampled (the 36 s boot stall is left out), ~250 s.
         #expect(first.time - bootTime >= 180)
         #expect(first.time - bootTime <= 330)
         let loop = try #require(first.problems.first)
@@ -64,6 +65,31 @@ import Testing
     @Test func healthyDeviceDoesNotFire() {
         #expect(Self.healthy.contains { !$0.simulators.isEmpty })
         #expect(Self.replay(.default, snapshots: Self.healthy).allSatisfy { $0.problems.isEmpty })
+    }
+
+    /// The highest 180 s averages of any group on each device, once 80% of the period
+    /// is sampled (printed for the record). Broken: PosterBoard, 6.0 starts per 30 s
+    /// and 52% CPU; healthy: at most 2.6 starts and 4% CPU.
+    @Test func theDevicesSeparate() {
+        func highest(_ snapshots: [Snapshot]) -> (starts: Double, cpu: Double, both: Double) {
+            var history = ProcessHistory(windowSeconds: SamplingParameters(config: .default).windowSeconds)
+            var result = (starts: 0.0, cpu: 0.0, both: 0.0)
+            for snapshot in snapshots {
+                history.append(snapshot)
+                for group in Rules.loopAverages(history, latest: snapshot, config: .default, ignored: []) {
+                    result.starts = max(result.starts, group.startsPerWindow)
+                    result.cpu = max(result.cpu, group.cpuPercent)
+                    // How far the group gets toward both thresholds at once.
+                    result.both = max(result.both, min(group.startsPerWindow / 4, group.cpuPercent / 30))
+                }
+            }
+            print("highest 180 s averages: \(result)")
+            return result
+        }
+        let broken = highest(Self.snapshots)
+        let healthy = highest(Self.healthy)
+        #expect(broken.starts >= 5.5 && broken.cpu >= 45 && broken.both >= 1.3)
+        #expect(healthy.cpu < 20 && healthy.both < 0.7)
     }
 }
 
