@@ -18,6 +18,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // both go through `model.perform`, which calls `perform(_:)`.
         model.actionHandler = { [weak self] action in self?.perform(action) }
         model.loginItemNote = LoginItem.setUp()
+        switch options.appearance {
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        default: break // Follow the system.
+        }
         let notifications = Notifications(pressOnPost: options.pressNotification) { [model] action in
             model.perform(action)
         }

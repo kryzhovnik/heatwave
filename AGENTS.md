@@ -22,7 +22,8 @@ action of the problem with this key once, as its (x) button would; e.g. `heat`, 
 that problem's notification once, right after it is posted; works without notification
 permission),
 `--render-popover PATH` (write the popover's content as a PNG after each sample; for
-evidence while the screen is locked). Every notification post, withdraw and button press is logged:
+evidence while the screen is locked). `--appearance light|dark` (draw the app in this appearance instead of the system's;
+for screenshots of both without changing the system setting). Every notification post, withdraw and button press is logged:
 `log show --last 5m --predicate 'subsystem == "io.samsonov.Heatwave"'`.
 `scripts/short-heavy.json5` makes the
 heavy-process rule fire after 30 s of `yes > /dev/null`; `scripts/short-heavy-hot.json5`

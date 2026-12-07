@@ -13,6 +13,8 @@ import Foundation
 /// - `--press-notification KEY`: press the action button of this problem's
 ///   notification once, right after it is posted (same key matching), as the user
 ///   would; it works without notification permission.
+/// - `--appearance light|dark`: draw the app in this appearance instead of the
+///   system's (screenshots of both without changing the owner's system setting).
 struct LaunchOptions: Equatable, Sendable {
     var configPath: String?
     var openPopover = false
@@ -20,6 +22,7 @@ struct LaunchOptions: Equatable, Sendable {
     var fireAction: String?
     var pressNotification: String?
     var renderPopover: String?
+    var appearance: String?
 
     static let current = LaunchOptions(arguments: CommandLine.arguments)
 
@@ -33,6 +36,7 @@ struct LaunchOptions: Equatable, Sendable {
             case "--fire-action": fireAction = rest.popFirst()
             case "--press-notification": pressNotification = rest.popFirst()
             case "--render-popover": renderPopover = rest.popFirst()
+            case "--appearance": appearance = rest.popFirst()
             default: break // Ignore arguments the system or Xcode adds.
             }
         }

@@ -24,8 +24,6 @@ final class StatusItemController: NSObject {
         super.init()
         popover.behavior = .transient
         popover.delegate = self
-        // The content's background covers the arrow too.
-        popover.hasFullSizeContent = true
 
         if let button = statusItem.button {
             button.target = self

@@ -26,10 +26,9 @@ struct PopoverView: View {
         }
         .padding(EdgeInsets(top: 14, leading: 6, bottom: 8, trailing: 6))
         .frame(width: 360)
-        .foregroundStyle(Palette.primary)
-        // An almost opaque menu background, as in the mockup: the popover's clear
-        // glass alone turns dark grey over a dark window and the text loses contrast.
-        .background(Palette.background.ignoresSafeArea())
+        // No background of its own: the popover's system material shows through, as
+        // in the other menu bar apps, and the semantic styles stay readable on it.
+        .foregroundStyle(.primary)
     }
 
     // MARK: - Header
@@ -53,13 +52,13 @@ struct PopoverView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Palette.secondary)
+                .foregroundStyle(.secondary)
                 .help("Open Config")
                 .accessibilityLabel("Open Config")
             }
             Text(worst?.summary ?? "Nothing needs attention")
                 .font(.system(size: 13))
-                .foregroundStyle(Palette.secondary)
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
             if let error = state.configError {
                 Text("Config error: \(error)")
@@ -130,7 +129,7 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Palette.secondary)
+                .foregroundStyle(.secondary)
             ForEach(processes, id: \.identity) { process in
                 HStack(spacing: 8) {
                     Text(process.name)
@@ -138,7 +137,6 @@ struct PopoverView: View {
                     Spacer(minLength: 0)
                     Text(value(process))
                         .monospacedDigit()
-                        .foregroundStyle(Palette.primary.opacity(0.85))
                 }
                 .font(.system(size: 13))
             }
@@ -156,7 +154,7 @@ struct PopoverView: View {
                 Text("Heatwave" + (state.selfCPUPercent.map { " " + Format.selfPercent($0) } ?? ""))
                     .font(.system(size: 13))
                     .monospacedDigit()
-                    .foregroundStyle(Palette.secondary)
+                    .foregroundStyle(.secondary)
                     .padding(.trailing, 8)
                     .help("Heatwave's own CPU over the last minute, percent of one core")
             }
@@ -164,7 +162,7 @@ struct PopoverView: View {
                 Button(note, action: LoginItem.openSettings)
                     .buttonStyle(.plain)
                     .font(.system(size: 12))
-                    .foregroundStyle(Palette.secondary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .padding(.horizontal, 8)
                     .help("Open Login Items in System Settings")
@@ -175,7 +173,7 @@ struct PopoverView: View {
 
     private var separator: some View {
         Rectangle()
-            .fill(Palette.primary.opacity(0.1))
+            .fill(Palette.separator)
             .frame(height: 1)
             .padding(.horizontal, 12)
     }
@@ -199,15 +197,15 @@ private struct ProblemRow: View {
             if let cpu = problem.culprit?.cpuPercent {
                 Text(Rules.percent(cpu))
                     .monospacedDigit()
-                    .foregroundStyle(Palette.secondary)
+                    .foregroundStyle(.secondary)
             }
             if let action = problem.action {
                 Button { perform(action) } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(Palette.primary.opacity(0.8))
+                        .foregroundStyle(.secondary)
                         .frame(width: 22, height: 22)
-                        .background(Circle().fill(Palette.primary.opacity(0.08)))
+                        .background(Circle().fill(.quaternary))
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -233,7 +231,7 @@ private struct MenuItemButton: View {
                 .font(.system(size: 14))
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Palette.primary.opacity(hovered ? 0.08 : 0)))
+                .background(RoundedRectangle(cornerRadius: 6).fill(hovered ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear)))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
