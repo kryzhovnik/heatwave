@@ -33,7 +33,7 @@ count) and shortens the sustain period. That loop has no action: only a simulato
 `launchd_sim` has one (Shut Down); `launchd` and other parents get none.
 `heatwave-probe --act-on-loop` performs the first crash loop's action once.
 The crash-loop rule averages restarts and CPU over `loop.sustain_seconds` (180); with
-the defaults the broken simulator's PosterBoard loop fires about 4 min after boot.
+the defaults the broken simulator's PosterBoard loop fires 2.5–4 min after boot.
 `scripts/acceptance.json5` (sustain 60 s) makes it fire sooner for a quick check.
 A problem clears only after its condition has failed for `episode.clear_seconds` (60),
 or at once when its process (the heavy process, the loop's respawner) is gone; the
