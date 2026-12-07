@@ -264,6 +264,14 @@ private func evaluate(_ history: ProcessHistory, _ config: Config = .default) ->
         #expect(problem.notification.button == ProblemNotification.Button(categoryID: "action:Shut Down", title: "Shut Down"))
     }
 
+    @Test func aKeyMatchesItselfAndItsPrefixUpToAColon() {
+        #expect(Problem.key("heat", matches: "heat"))
+        #expect(Problem.key("heavy:42:42000", matches: "heavy"))
+        #expect(Problem.key("heavy:42:42000", matches: "heavy:42"))
+        #expect(!Problem.key("heavy:42:42000", matches: "heav"))
+        #expect(!Problem.key("heat", matches: "heavy"))
+    }
+
     @Test func noActionNoButton() {
         let problem = Problem(key: "heat", kind: .heat, level: .warning, title: "Thermal state: Fair", detail: "")
         #expect(problem.notification.button == nil)

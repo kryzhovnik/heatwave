@@ -8,12 +8,17 @@ import Foundation
 /// - `--render-popover PATH`: after each sample, write the popover's content as a PNG
 ///   to PATH (evidence when the screen is locked and `screencapture` sees no popover).
 /// - `--fire-action KEY`: perform the action of the problem with this key once, as
-///   its (x) button would, when the problem first appears (e.g. `heat`).
+///   its (x) button would, when the problem first appears (e.g. `heat`; `heavy`
+///   matches any `heavy:<pid>:<start>`).
+/// - `--press-notification KEY`: press the action button of this problem's
+///   notification once, right after it is posted (same key matching), as the user
+///   would; it works without notification permission.
 struct LaunchOptions: Equatable, Sendable {
     var configPath: String?
     var openPopover = false
     var demoIcon = false
     var fireAction: String?
+    var pressNotification: String?
     var renderPopover: String?
 
     static let current = LaunchOptions(arguments: CommandLine.arguments)
@@ -26,6 +31,7 @@ struct LaunchOptions: Equatable, Sendable {
             case "--open-popover": openPopover = true
             case "--demo-icon": demoIcon = true
             case "--fire-action": fireAction = rest.popFirst()
+            case "--press-notification": pressNotification = rest.popFirst()
             case "--render-popover": renderPopover = rest.popFirst()
             default: break // Ignore arguments the system or Xcode adds.
             }

@@ -11,15 +11,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let log = Logger(subsystem: "io.samsonov.Heatwave", category: "App")
     private var sampler: Sampler?
     private var statusItemController: StatusItemController?
+    private var notifications: Notifications?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let sampler = Sampler(configPath: options.configPath) { [model] state in model.update(state) }
-        self.sampler = sampler
-
-        // Ticket 09 connects this to `Actions`; until then an action is only logged.
-        model.actionHandler = { [log] action in
-            log.notice("perform action: \(action.title, privacy: .public)")
+        // One path for every action: the popover's (x) and the notification button
+        // both go through `model.perform`, which calls `perform(_:)`.
+        model.actionHandler = { [weak self] action in self?.perform(action) }
+        let notifications = Notifications(pressOnPost: options.pressNotification) { [model] action in
+            model.perform(action)
         }
+        self.notifications = notifications
+        notifications.start()
+
+        let sampler = Sampler(configPath: options.configPath) { [model] state in
+            model.update(state)
+            notifications.update(state.problems)
+        }
+        self.sampler = sampler
 
         let controller = StatusItemController(model: model) { [weak self] in self?.openConfig() }
         controller.onPopoverOpenChange = { open in
@@ -42,6 +50,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         Task { await sampler.start() }
+    }
+
+    /// Runs the action off the main actor (`simctl shutdown` takes seconds) and logs
+    /// the outcome. `Actions` re-checks the target's pid and start time first.
+    private func perform(_ action: Problem.Action) {
+        log.notice("perform \(action.title, privacy: .public)")
+        Task.detached { [log] in
+            do throws(Actions.Failure) {
+                try Actions().perform(action)
+                log.notice("performed \(action.title, privacy: .public)")
+            } catch {
+                log.error("\(action.title, privacy: .public) failed: \(error.description, privacy: .public)")
+            }
+        }
     }
 
     /// The gear button: writes the config file with every key at its default when it
@@ -68,10 +90,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Debug for checks an agent cannot click: performs the action of the problem with
-    /// `key` once, when that problem first has an action.
+    /// `key` (or `key:…`, e.g. `heavy`) once, when that problem first has an action.
     private func fireAction(key: String) {
         Task { [model, log] in
-            for await action in Observations({ model.state.problems.first { $0.key == key }?.action }) {
+            for await action in Observations({
+                model.state.problems.first { Problem.key($0.key, matches: key) }?.action
+            }) {
                 guard let action else { continue }
                 log.notice("fire-action \(key, privacy: .public)")
                 model.perform(action)

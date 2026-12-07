@@ -31,6 +31,12 @@ public struct Problem: Equatable, Sendable, Identifiable {
 
     public var id: String { key }
 
+    /// Whether `key` is `pattern` or begins with `pattern:`, so debug arguments can
+    /// name a problem whose pid they cannot know: `heavy` matches `heavy:42:42000`.
+    public static func key(_ key: String, matches pattern: String) -> Bool {
+        key == pattern || key.hasPrefix(pattern + ":")
+    }
+
     public init(
         key: String, kind: Kind, level: Level, title: String, detail: String,
         culprit: Culprit? = nil, action: Action? = nil
