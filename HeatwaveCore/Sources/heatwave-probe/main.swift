@@ -152,6 +152,7 @@ var lastSelfLine = MonotonicClock.now()
         print("\(time)  problems: \(titles.isEmpty ? "none" : titles.joined(separator: "; "))")
     }
     lastProblems = titles
+    if let psError = collector.psError { print("\(time)  ps failed: \(psError)") }
     if snapshot.time - lastSelfLine >= 60 {
         lastSelfLine = snapshot.time
         print("\(time)  processes \(snapshot.processes.count)  simulators \(snapshot.simulators.count)  \(selfCost.line())")
