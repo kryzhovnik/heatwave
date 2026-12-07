@@ -126,50 +126,63 @@ public enum Rules {
               !hasGap(snapshots[sustainStart...], config: config) else { return [] }
         let earliestStart = UInt64(max(0, (latest.date.timeIntervalSince1970 - sustain - window) * 1e6))
 
+        // Only a respawner alive now can hold now, and one alive now that started
+        // before a sample was alive at that sample. So the respawners come from the
+        // latest snapshot alone, and a child counts for its parent pid when the parent
+        // is not younger than the child (an older process may have had the pid).
+        // This keeps the scan of the history to integer compares: it runs every tick.
+        var parents: [Int32: ProcessSample] = [:]
+        for process in latest.processes where respawners.contains(process.name) {
+            parents[process.pid] = parents[process.pid] ?? process
+        }
+        guard !parents.isEmpty else { return [] }
+
         struct Key: Hashable {
             var parent: ProcessIdentity
             var executable: String
         }
         /// One reading of a process that started recently under a respawner.
         struct Observation {
-            var time: Double
             var key: Key
             var process: ProcessSample
         }
-        // The candidates once: then the condition at each sample is cheap.
-        var observations: [Observation] = []
-        var parentsByIndex: [Set<ProcessIdentity>] = []
-        var parentSamples: [ProcessIdentity: ProcessSample] = [:]
-        for snapshot in snapshots[firstIndex...] {
-            let parents = Dictionary(
-                snapshot.processes.lazy.filter { respawners.contains($0.name) }.map { ($0.pid, $0) }
-            ) { first, _ in first }
-            parentsByIndex.append(Set(parents.values.map(\.identity)))
-            for process in snapshot.processes + snapshot.exited
-            where process.startMicros >= earliestStart && !ignored.contains(process.name) {
-                guard let parent = parents[process.ppid] else { continue }
-                parentSamples[parent.identity] = parent
-                observations.append(Observation(
-                    time: snapshot.time, key: Key(parent: parent.identity, executable: process.executable),
-                    process: process
+        // The candidates once, by sample: then the condition at each sample is cheap.
+        let span = snapshots[firstIndex...]
+        var observations: [[Observation]] = []
+        observations.reserveCapacity(span.count)
+        for snapshot in span {
+            var found: [Observation] = []
+            func consider(_ process: ProcessSample) {
+                guard process.startMicros >= earliestStart, let parent = parents[process.ppid],
+                      parent.startMicros <= process.startMicros, !ignored.contains(process.name) else { return }
+                found.append(Observation(
+                    key: Key(parent: parent.identity, executable: process.executable), process: process
                 ))
             }
+            for process in snapshot.processes { consider(process) }
+            for process in snapshot.exited { consider(process) }
+            observations.append(found)
         }
 
-        /// The groups whose condition holds at `snapshot`, with their CPU percent and
-        /// newest process.
-        func holding(at snapshot: Snapshot, parentsAlive: Set<ProcessIdentity>) -> [Key: (cpu: Double, newest: ProcessSample)] {
+        /// The groups whose condition holds at the sample at `index` (of `snapshots`),
+        /// with their CPU percent and newest process.
+        func holding(at index: Int) -> [Key: (cpu: Double, newest: ProcessSample)] {
+            let snapshot = snapshots[index]
             let windowStart = UInt64(max(0, (snapshot.date.timeIntervalSince1970 - window) * 1e6))
+            let sampleMicros = UInt64(max(0, snapshot.date.timeIntervalSince1970 * 1e6))
             var cpu: [Key: [ProcessIdentity: Double]] = [:]
             var newest: [Key: ProcessSample] = [:]
-            for observation in observations
-            where observation.time >= snapshot.time - window && observation.time <= snapshot.time
-                && observation.process.startMicros >= windowStart && parentsAlive.contains(observation.key.parent) {
-                let process = observation.process
-                cpu[observation.key, default: [:]][process.identity] = max(
-                    cpu[observation.key]?[process.identity] ?? 0, process.cpuSeconds ?? 0
-                )
-                if process.startMicros >= newest[observation.key]?.startMicros ?? 0 { newest[observation.key] = process }
+            var earlier = index
+            while earlier >= firstIndex, snapshots[earlier].time >= snapshot.time - window {
+                for observation in observations[earlier - firstIndex]
+                where observation.process.startMicros >= windowStart && observation.key.parent.startMicros <= sampleMicros {
+                    let process = observation.process
+                    cpu[observation.key, default: [:]][process.identity] = max(
+                        cpu[observation.key]?[process.identity] ?? 0, process.cpuSeconds ?? 0
+                    )
+                    if process.startMicros >= newest[observation.key]?.startMicros ?? 0 { newest[observation.key] = process }
+                }
+                earlier -= 1
             }
             var result: [Key: (cpu: Double, newest: ProcessSample)] = [:]
             for (key, processes) in cpu where processes.count >= config.loop.minPids {
@@ -180,17 +193,16 @@ public enum Rules {
         }
 
         // Holds now, then on every earlier sample of the sustain period.
-        var current = holding(at: latest, parentsAlive: parentsByIndex.last ?? [])
-        let offset = firstIndex
+        var current = holding(at: snapshots.count - 1)
         for index in stride(from: snapshots.count - 2, through: sustainStart, by: -1) where !current.isEmpty {
-            let earlier = holding(at: snapshots[index], parentsAlive: parentsByIndex[index - offset])
+            let earlier = holding(at: index)
             current = current.filter { earlier[$0.key] != nil }
         }
 
         let simulators = Dictionary(latest.simulators.map { ($0.launchd, $0) }) { first, _ in first }
         return current.map { key, value in
             let name = value.newest.name
-            let parentName = parentSamples[key.parent]?.name ?? "launchd"
+            let parentName = parents[key.parent.pid]?.name ?? "launchd"
             let device = simulators[key.parent]
             return Problem(
                 key: "loop:\(key.parent.pid):\(key.parent.startMicros):\(key.executable)", kind: .loop,
