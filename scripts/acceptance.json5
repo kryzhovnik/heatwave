@@ -1,0 +1,7 @@
+// Config for the acceptance run on the broken simulator when its PosterBoard loop sits
+// near loop.cpu_percent (30): a 60 s sustain period instead of 180 s, so one dip under
+// the threshold does not restart a 3-minute count. Everything else is the default.
+//   open ~/Applications/Heatwave.app --args --config "$PWD/scripts/acceptance.json5" --press-notification loop
+{
+  loop: { sustain_seconds: 60 },
+}

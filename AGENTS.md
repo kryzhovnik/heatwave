@@ -32,6 +32,8 @@ with `scripts/crashloop.json5`, which adds bash to `loop.parents` (only listed r
 count) and shortens the sustain period. That loop has no action: only a simulator's
 `launchd_sim` has one (Shut Down); `launchd` and other parents get none.
 `heatwave-probe --act-on-loop` performs the first crash loop's action once.
+`scripts/acceptance.json5` (sustain 60 s) is for the acceptance run on the broken
+simulator, whose loop sits near the 30% threshold and can take long to hold for 180 s.
 A problem clears only after its condition has failed for `episode.clear_seconds` (60),
 or at once when its process (the heavy process, the loop's respawner) is gone; the
 probe prints the rules' raw result without this hold. The app logs its own CPU once a
