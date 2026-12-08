@@ -232,20 +232,18 @@ public struct MemoryTotals: Codable, Sendable, Equatable {
     }
 }
 
-/// A row of `/bin/ps -o pid=,ppid=,rss=,time=,comm=`.
+/// A row of `/bin/ps -o pid=,ppid=,rss=,time=`.
 public struct PsRow: Sendable, Equatable {
     public var pid: Int32
     public var ppid: Int32
     public var rssBytes: UInt64
     /// Cumulative CPU time, nanoseconds (ps prints centiseconds).
     public var cpuNanos: UInt64
-    public var command: String
 
-    public init(pid: Int32, ppid: Int32, rssBytes: UInt64, cpuNanos: UInt64, command: String) {
+    public init(pid: Int32, ppid: Int32, rssBytes: UInt64, cpuNanos: UInt64) {
         self.pid = pid
         self.ppid = ppid
         self.rssBytes = rssBytes
         self.cpuNanos = cpuNanos
-        self.command = command
     }
 }

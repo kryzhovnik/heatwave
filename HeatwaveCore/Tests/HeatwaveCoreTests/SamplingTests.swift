@@ -172,22 +172,20 @@ private extension ProcessHistory {
 }
 
 @Suite struct PsReaderTests {
-    // Captured from /bin/ps -axo pid=,ppid=,rss=,time=,comm= on the owner's Mac.
+    // Captured from /bin/ps -axo pid=,ppid=,rss=,time= on the owner's Mac.
     static let output = """
-            1     0   9104 166:03.36 /sbin/launchd
-          355     1  13072  75:16.54 /usr/libexec/logd
-          511     1   4448   5:42.76 Core Audio Driver (MSTeamsAudioDevice.driver)
-          900   355    100   0:00.07 /Applications/Some App.app/Contents/MacOS/Some App
+            1     0   9104 166:03.36
+          355     1  13072  75:16.54
+          900   355    100   0:00.07
         garbage line
+          901   355    100   0:00.07 extra
         """
 
-    @Test func parsesRowsWithSpacesInTheCommand() {
+    @Test func parsesRows() {
         let rows = SystemPsReader.parse(Self.output)
-        #expect(rows.count == 4)
-        #expect(rows[0] == PsRow(pid: 1, ppid: 0, rssBytes: 9104 * 1024, cpuNanos: 9_963_360_000_000, command: "/sbin/launchd"))
-        #expect(rows[2].command == "Core Audio Driver (MSTeamsAudioDevice.driver)")
-        #expect(rows[3].command == "/Applications/Some App.app/Contents/MacOS/Some App")
-        #expect(rows[3].cpuNanos == 70_000_000)
+        #expect(rows.count == 3)
+        #expect(rows[0] == PsRow(pid: 1, ppid: 0, rssBytes: 9104 * 1024, cpuNanos: 9_963_360_000_000))
+        #expect(rows[2].cpuNanos == 70_000_000)
     }
 
     @Test func parsesTimeWithHoursAndDays() {
@@ -268,7 +266,7 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
     }
 
     @Test func psRunsOnTheFirstTickAndFillsRootCPU() {
-        ps.rows = [PsRow(pid: 20, ppid: 1, rssBytes: 4096, cpuNanos: 2_000_000_000, command: "/usr/sbin/rootd")]
+        ps.rows = [PsRow(pid: 20, ppid: 1, rssBytes: 4096, cpuNanos: 2_000_000_000)]
         var collector = collector()
         let snapshot = collector.tick(time: 0, date: Date(timeIntervalSince1970: 10))
         #expect(ps.calls == 1)
@@ -290,7 +288,7 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
     }
 
     @Test func rootCPUIsTheDeltaBetweenTwoPsRuns() {
-        ps.rows = [PsRow(pid: 20, ppid: 1, rssBytes: 1, cpuNanos: 2_000_000_000, command: "rootd")]
+        ps.rows = [PsRow(pid: 20, ppid: 1, rssBytes: 1, cpuNanos: 2_000_000_000)]
         var collector = collector()
         collector.tick(time: 0, date: Date(timeIntervalSince1970: 10))
         let between = collector.tick(time: 2, date: Date(timeIntervalSince1970: 12))
@@ -374,7 +372,7 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
     @Test func psRowWithADifferentParentIsNotMerged() {
         var merged = readings
         SnapshotCollector.merge(
-            [PsRow(pid: 20, ppid: 99, rssBytes: 1, cpuNanos: 1, command: "other")],
+            [PsRow(pid: 20, ppid: 99, rssBytes: 1, cpuNanos: 1)],
             into: &merged, wallMicros: 100
         )
         #expect(merged[1].cpuNanos == nil)
@@ -543,8 +541,8 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
             ProcessReading(pid: 30, ppid: 1, uid: 262, name: "windowd", startMicros: 6),
         ]
         ps.rows = [
-            PsRow(pid: 11, ppid: 1, rssBytes: 9, cpuNanos: 5, command: "idle"),
-            PsRow(pid: 20, ppid: 1, rssBytes: 9, cpuNanos: 5, command: "rootd"),
+            PsRow(pid: 11, ppid: 1, rssBytes: 9, cpuNanos: 5),
+            PsRow(pid: 20, ppid: 1, rssBytes: 9, cpuNanos: 5),
         ]
         var collector = SnapshotCollector(
             libproc: FakeLibproc(readings: readings), ps: ps, hostCPU: FakeHost(), memory: FakeMemory(), thermal: FakeThermal()
