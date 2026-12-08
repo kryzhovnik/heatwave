@@ -233,7 +233,8 @@ private func evaluate(_ history: ProcessHistory, _ config: Config = .default) ->
             CPUWindow.Top(minutes: 10, groups: [CPUWindow.Group(name: "Xcode", percent: 40)]),
         ]
         let state = MonitorState(
-            snapshot: snap, problems: [heat], topCPU: top,
+            snapshot: snap, problems: [heat],
+            tops: Tops(cpu: top, memory: Tops(window: CPUWindow(windowSeconds: 60), processes: processes, minutes: []).memory),
             configError: "bad", psError: nil, selfCPUPercent: 0.3
         )
         #expect(state.topWindows == [1, 10])
@@ -244,6 +245,11 @@ private func evaluate(_ history: ProcessHistory, _ config: Config = .default) ->
         #expect(state.thermal == .fair)
         #expect(state.configError == "bad")
         #expect(MonitorState().level == .normal)
+        // Without tops (the menu is closed) both lists are empty.
+        let closed = MonitorState(
+            snapshot: snap, problems: [], tops: nil, configError: nil, psError: nil, selfCPUPercent: nil
+        )
+        #expect(closed.topCPU.isEmpty && closed.topMemory.isEmpty && closed.topWindows.isEmpty)
     }
 }
 

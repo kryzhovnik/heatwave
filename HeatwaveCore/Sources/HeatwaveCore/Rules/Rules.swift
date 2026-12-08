@@ -8,12 +8,22 @@ public enum Rules {
     public static func evaluate(
         history: ProcessHistory, config: Config, now: Double, userID: UInt32
     ) -> [Problem] {
+        var phases = PhaseCost()
+        return evaluate(history: history, config: config, now: now, userID: userID, phases: &phases)
+    }
+
+    /// The same, adding each rule's thread CPU time to `phases`.
+    public static func evaluate(
+        history: ProcessHistory, config: Config, now: Double, userID: UInt32, phases: inout PhaseCost
+    ) -> [Problem] {
         guard let latest = history.latest else { return [] }
         let ignored = Set(config.ignoreProcesses)
         var problems: [Problem] = []
-        if let heat = heat(latest, ignored: ignored, userID: userID) { problems.append(heat) }
-        problems += heavy(history, latest: latest, config: config, ignored: ignored, now: now, userID: userID)
-        problems += crashLoop(history, latest: latest, config: config, ignored: ignored)
+        if let heat = phases.measure(.heat, { heat(latest, ignored: ignored, userID: userID) }) { problems.append(heat) }
+        problems += phases.measure(.heavy) {
+            heavy(history, latest: latest, config: config, ignored: ignored, now: now, userID: userID)
+        }
+        problems += phases.measure(.loop) { crashLoop(history, latest: latest, config: config, ignored: ignored) }
         return problems.worstFirst()
     }
 
@@ -61,12 +71,15 @@ public enum Rules {
         let threshold = config.heavy.cpuPercent
         let window = config.heavy.minutes * 60
         let freshness = config.ps.intervalSeconds + 2 * config.sample.intervalSeconds
-        let coverage = Coverage(history.snapshots, from: now - window - freshness, config: config)
+        let coverage = Coverage(history.ticks, from: now - window - freshness, config: config)
         guard coverage.seconds(from: now - window, to: now) >= minimumCoverage * window else { return [] }
         var problems: [Problem] = []
-        for process in latest.processes where !ignored.contains(process.name) {
-            guard let series = history.cpuSeries[process.identity], let last = series.last,
-                  now - last.time <= freshness,
+        for process in latest.processes where ignored.isEmpty || !ignored.contains(process.name) {
+            // No reading at or above the threshold: the average (weights at most the
+            // covered seconds) cannot reach it either; this skips most processes
+            // before the per-reading coverage arithmetic.
+            guard let series = history.cpuSeries(process.identity), let last = series.last,
+                  now - last.time <= freshness, series.contains(where: { $0.percent >= threshold }),
                   let average = average(series, over: window, endingAt: last.time, coverage: coverage),
                   average >= threshold else { continue }
             let identity = process.identity
@@ -87,7 +100,7 @@ public enum Rules {
     /// the window; nil when the readings do not reach back to the window's start or
     /// less than `minimumCoverage` of the window is covered.
     static func average(
-        _ series: [ProcessHistory.CPUPoint], over window: Double, endingAt end: Double, coverage: Coverage
+        _ series: ArraySlice<ProcessHistory.CPUPoint>, over window: Double, endingAt end: Double, coverage: Coverage
     ) -> Double? {
         let start = end - window
         guard let first = series.first, first.time <= start else { return nil }
@@ -155,8 +168,9 @@ public enum Rules {
     ) -> [LoopAverage] {
         let window = config.loop.windowSeconds
         let period = max(config.loop.sustainSeconds, window)
-        let respawners = Set(config.loop.parents)
-        let coverage = Coverage(history.snapshots, from: latest.time - period, config: config)
+        // A few names: comparing beats hashing all 600 names into a set.
+        let respawners = config.loop.parents
+        let coverage = Coverage(history.ticks, from: latest.time - period, config: config)
         let covered = coverage.seconds(from: latest.time - period, to: latest.time)
         guard covered >= minimumCoverage * period, let earliest = coverage.segments.first?.startMicros else { return [] }
 
@@ -170,32 +184,78 @@ public enum Rules {
         }
         guard !parents.isEmpty else { return [] }
 
-        // Each child's largest cumulative CPU, and the newest child, per group. The
-        // integer compare on the start time comes first: this runs every tick.
-        var cpu: [LoopKey: [ProcessIdentity: Double]] = [:]
-        var newest: [LoopKey: ProcessSample] = [:]
-        func consider(_ process: ProcessSample) {
-            guard process.startMicros > earliest, let parent = parents[process.ppid],
-                  parent.startMicros <= process.startMicros, coverage.contains(micros: process.startMicros),
-                  !ignored.contains(process.name) else { return }
-            let key = LoopKey(parent: parent.identity, executable: process.executable)
-            cpu[key, default: [:]][process.identity] = max(cpu[key]?[process.identity] ?? 0, process.cpuSeconds ?? 0)
-            if process.startMicros >= newest[key]?.startMicros ?? 0 { newest[key] = process }
+        // First every sighting of a process started after `earliest`, one entry per
+        // process, parent pid, executable and name, with its largest cumulative CPU
+        // and its last sighting: a process is in the young list of every tick that
+        // saw it, so this table is far smaller than the sightings, and its keys are
+        // integers. Only processes started after `earliest` count, and every one of
+        // them is in the young lists (`ProcessHistory.Tick.young`), processes before
+        // exited; the ticks are walked newest first.
+        var sightings: [Sighting.Key: [Sighting]] = [:]
+        var order = 0
+        for tick in history.ticks.reversed() {
+            guard tick.time > latest.time - period - 3 * config.sample.intervalSeconds else { break }
+            for process in tick.young where process.startMicros > earliest {
+                order += 1
+                let key = Sighting.Key(identity: process.identity, ppid: process.ppid)
+                let cpu = process.cpuSeconds ?? 0
+                if let index = sightings.index(forKey: key) {
+                    if let variant = sightings.values[index].firstIndex(where: {
+                        $0.last.executable == process.executable && $0.last.name == process.name
+                    }) {
+                        sightings.values[index][variant].cpu = max(sightings.values[index][variant].cpu, cpu)
+                        sightings.values[index][variant].last = process
+                        sightings.values[index][variant].order = order
+                    } else {
+                        sightings.values[index].append(Sighting(last: process, cpu: cpu, order: order))
+                    }
+                } else {
+                    sightings[key] = [Sighting(last: process, cpu: cpu, order: order)]
+                }
+            }
         }
-        for snapshot in history.snapshots.reversed() {
-            guard snapshot.time > latest.time - period - 3 * config.sample.intervalSeconds else { break }
-            for process in snapshot.processes { consider(process) }
-            for process in snapshot.exited { consider(process) }
+
+        // Then the rule's filters, once per entry, and the groups. Each child's
+        // largest cumulative CPU, and the newest child (the latest start, and of
+        // equal starts the last seen in the walk), per group.
+        var cpu: [LoopKey: [ProcessIdentity: Double]] = [:]
+        var newest: [LoopKey: Sighting] = [:]
+        for (key, variants) in sightings {
+            guard let parent = parents[key.ppid], parent.startMicros <= key.identity.startMicros,
+                  coverage.contains(micros: key.identity.startMicros) else { continue }
+            for sighting in variants where !ignored.contains(sighting.last.name) {
+                let group = LoopKey(parent: parent.identity, executable: sighting.last.executable)
+                cpu[group, default: [:]][key.identity] = max(cpu[group]?[key.identity] ?? 0, sighting.cpu)
+                if let current = newest[group],
+                   (current.last.startMicros, current.order) > (sighting.last.startMicros, sighting.order) { continue }
+                newest[group] = sighting
+            }
         }
         return cpu.compactMap { key, processes in
             newest[key].map { culprit in
                 LoopAverage(
-                    key: key, parent: parents[key.parent.pid]!, newest: culprit,
+                    key: key, parent: parents[key.parent.pid]!, newest: culprit.last,
                     startsPerWindow: Double(processes.count) / covered * window,
                     cpuPercent: processes.values.reduce(0, +) / covered * 100
                 )
             }
         }
+    }
+
+    /// The sightings of one process under one parent pid with one executable and
+    /// name, in the crash-loop scan.
+    private struct Sighting {
+        struct Key: Hashable {
+            var identity: ProcessIdentity
+            var ppid: Int32
+        }
+
+        /// The last one seen in the walk (newest tick first: the oldest sighting).
+        var last: ProcessSample
+        /// The largest cumulative CPU of all of them, seconds.
+        var cpu: Double
+        /// When `last` was seen in the walk.
+        var order: Int
     }
 
     /// One executable under one respawner.
@@ -205,7 +265,7 @@ public enum Rules {
     }
 
     /// A group's averages over the crash-loop period.
-    struct LoopAverage {
+    struct LoopAverage: Equatable {
         var key: LoopKey
         var parent: ProcessSample
         /// The group's most recently started process.
@@ -240,7 +300,8 @@ public enum Rules {
         /// Oldest first, clipped to start at `from`.
         var segments: [Segment] = []
 
-        init(_ snapshots: [Snapshot], from start: Double, config: Config) {
+        init<Samples: RandomAccessCollection>(_ snapshots: Samples, from start: Double, config: Config)
+        where Samples.Element: SampleTime, Samples.Index == Int {
             let limit = 3 * config.sample.intervalSeconds
             guard let first = snapshots.lastIndex(where: { $0.time <= start }) ?? snapshots.indices.first else { return }
             for (a, b) in zip(snapshots[first...], snapshots[first...].dropFirst()) {

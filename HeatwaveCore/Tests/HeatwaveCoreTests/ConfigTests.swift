@@ -47,7 +47,7 @@ import Testing
             "sample:", "sim_interval_seconds:",
             "heavy:", "minutes:",
             "loop:", "min_pids:", "window_seconds:", "sustain_seconds:", "parents:",
-            "ps:",
+            "ps:", "open_interval_seconds:",
             "episode:", "clear_seconds:",
             "top:", "windows:",
             "ignore_processes:",
@@ -95,14 +95,21 @@ import Testing
     @Test func validationCollectsEveryProblem() {
         let error = #expect(throws: ConfigError.self) {
             try Config.parse("""
-            { sample: { interval_seconds: 0 }, heavy: { cpu_percent: 120 }, loop: { min_pids: 1 } }
+            { sample: { interval_seconds: 0 }, heavy: { cpu_percent: 120 }, loop: { min_pids: 1 },
+              ps: { open_interval_seconds: 0 } }
             """)
         }
         #expect(error?.problems == [
             "sample.interval_seconds must be greater than 0, got 0",
             "heavy.cpu_percent must be greater than 0 and at most 100, got 120",
             "loop.min_pids must be at least 2, got 1",
+            "ps.open_interval_seconds must be greater than 0, got 0",
         ])
+    }
+
+    @Test func psOpenIntervalIsRead() throws {
+        #expect(Config.default.ps.openIntervalSeconds == 10)
+        #expect(try Config.parse("{ ps: { open_interval_seconds: 4 } }").ps.openIntervalSeconds == 4)
     }
 
     @Test func episodeClearSecondsIsReadAndMayBeZero() throws {

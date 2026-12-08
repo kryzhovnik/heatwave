@@ -1,9 +1,11 @@
 import Foundation
 
-/// Runs `/bin/ps -o pid=,ppid=,rss=,time=,comm= -u UIDS` (setuid root, so it sees
-/// root processes). The caller runs it only on demand, for the users whose
-/// processes rusage cannot read; its cost is the child's, not ours. Listing those
-/// users halves its time against `-ax`: the user's own processes are two thirds of all.
+/// Runs `/bin/ps -o pid=,ppid=,rss=,time= -u UIDS` (setuid root, so it sees root
+/// processes). The caller runs it only on demand, for the users whose processes
+/// rusage cannot read; its cost is the child's, not ours (the larger part of
+/// Heatwave's children's CPU). Listing those users halves its time against `-ax`:
+/// the user's own processes are two thirds of all. No `comm` column: ps reads each
+/// process's arguments for it, a sixth of its time, and the name comes from libproc.
 public struct SystemPsReader: PsReader {
     public struct Failure: Error, CustomStringConvertible {
         public var description: String
@@ -15,7 +17,7 @@ public struct SystemPsReader: PsReader {
         guard !users.isEmpty else { return [] }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-o", "pid=,ppid=,rss=,time=,comm=", "-u", users.sorted().map(String.init).joined(separator: ",")]
+        process.arguments = ["-o", "pid=,ppid=,rss=,time=", "-u", users.sorted().map(String.init).joined(separator: ",")]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
@@ -29,15 +31,14 @@ public struct SystemPsReader: PsReader {
         return Self.parse(String(decoding: data, as: UTF8.self))
     }
 
-    /// Parses ps output; `comm` is the rest of the line (paths contain spaces).
-    /// Lines that do not parse are skipped.
+    /// Parses ps output. Lines that do not parse are skipped.
     public static func parse(_ text: String) -> [PsRow] {
         text.split(separator: "\n").compactMap { line in
-            let fields = line.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: true)
-            guard fields.count == 5,
+            let fields = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard fields.count == 4,
                   let pid = Int32(fields[0]), let ppid = Int32(fields[1]),
                   let rssKB = UInt64(fields[2]), let cpu = parseTime(fields[3]) else { return nil }
-            return PsRow(pid: pid, ppid: ppid, rssBytes: rssKB * 1024, cpuNanos: cpu, command: String(fields[4]))
+            return PsRow(pid: pid, ppid: ppid, rssBytes: rssKB * 1024, cpuNanos: cpu)
         }
     }
 

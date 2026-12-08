@@ -20,7 +20,8 @@ final class StatusItemController: NSObject {
     private let model: AppModel
     private let openConfig: () -> Void
 
-    /// Called with true when the popover opens and false when it closes.
+    /// Called with true when the popover opens, before its content is built, and
+    /// with false when it closes.
     var onPopoverOpenChange: ((Bool) -> Void)?
 
     /// `openConfig` runs after the gear button closes the popover.
@@ -113,6 +114,7 @@ final class StatusItemController: NSObject {
 
 extension StatusItemController: NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
+        onPopoverOpenChange?(true)
         // The content exists only while the menu is open: a SwiftUI view kept while
         // closed still updates on every new state, which cost more CPU than the
         // sampling itself.
@@ -132,7 +134,6 @@ extension StatusItemController: NSMenuDelegate {
         )
         view.setFrameSize(view.fittingSize)
         contentItem.view = view
-        onPopoverOpenChange?(true)
     }
 
     func menuDidClose(_ menu: NSMenu) {

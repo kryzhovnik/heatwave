@@ -43,7 +43,12 @@ the defaults the broken simulator's PosterBoard loop fires 2.5–4 min after boo
 A problem clears only after its condition has failed for `episode.clear_seconds` (60),
 or at once when its process (the heavy process, the loop's respawner) is gone; the
 probe prints the rules' raw result without this hold. The app logs its own CPU once a
-minute (category `Sampler`); the popover footer shows the last minute's average.
+minute (category `Sampler`), with the thread CPU of each phase of a tick (read, record,
+window, poll, heat, heavy, loop, tops, publish) and the rest as "other"; a line says
+"menu was open" when the minute had the menu open. The popover footer shows the average
+of the latest minute with the menu closed all through: the menu's own cost (ps on open
+and every `ps.open_interval_seconds`, Top CPU and Top Memory, drawing) stays out of it.
+`heatwave-probe --quiet` prints the same phases once a minute.
 
 While a simulator boots, `sysctl(KERN_PROC_ALL)` (and `/bin/ps`) can block for 10–75 s, so
 samples have gaps; the rules treat a gap of more than three intervals as missing data:

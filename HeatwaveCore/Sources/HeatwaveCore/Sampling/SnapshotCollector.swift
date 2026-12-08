@@ -8,27 +8,36 @@ public struct SamplingParameters: Sendable, Equatable {
     public var simIntervalSeconds: Double = 1
     /// `ps.interval_seconds`: seconds between two runs of `/bin/ps`.
     public var psIntervalSeconds: Double = 30
+    /// `ps.open_interval_seconds`: the same while the menu is open.
+    public var psOpenIntervalSeconds: Double = 10
     /// How much history to keep: the longest rule window plus one ps interval and a
     /// tick, so a 5-minute rule on a root process has a reading old enough.
     public var windowSeconds: Double = 300 + 30 + 2 * 2
     /// The longest of `top.windows`, in seconds: how much history `CPUWindow` keeps.
     public var topWindowSeconds: Double = 600
-    /// Run ps on every tick (the popover is open, or the probe asks for it).
+    /// `top.windows`, sorted, each once (`Config.Top.choices`).
+    public var topMinutes: [Double] = [1, 5, 10]
+    /// Run ps on every tick (the probe asks for it).
     public var psEveryTick = false
+    /// The menu is open: ps runs every `psOpenIntervalSeconds`.
+    public var menuOpen = false
     /// `debug.force_thermal_state`: replaces the real thermal state everywhere.
     public var forceThermalState: ThermalState?
 
     public init() {}
 
-    public init(config: Config, psEveryTick: Bool = false) {
+    public init(config: Config, psEveryTick: Bool = false, menuOpen: Bool = false) {
         intervalSeconds = config.sample.intervalSeconds
         simIntervalSeconds = config.sample.simIntervalSeconds
         psIntervalSeconds = config.ps.intervalSeconds
+        psOpenIntervalSeconds = config.ps.openIntervalSeconds
         let longestRule = max(config.heavy.minutes * 60, config.loop.windowSeconds + config.loop.sustainSeconds)
         windowSeconds = longestRule + config.ps.intervalSeconds + 2 * config.sample.intervalSeconds
         topWindowSeconds = (config.top.windows.max() ?? 0) * 60
+        topMinutes = config.top.choices
         forceThermalState = config.debug.forceThermalState
         self.psEveryTick = psEveryTick
+        self.menuOpen = menuOpen
     }
 }
 
@@ -36,20 +45,26 @@ public struct SamplingParameters: Sendable, Equatable {
 /// root processes, and record the snapshot in the history. The app's `Sampler`
 /// actor calls `tick` on its interval; the probe calls it in a loop.
 ///
-/// ps runs every `psIntervalSeconds`, and on every tick while `psEveryTick` is set
-/// or the thermal state is serious or worse.
+/// ps runs every `psIntervalSeconds` (`psOpenIntervalSeconds` while the menu is
+/// open, and on the first tick after `runPsNextTick`), and on every tick while
+/// `psEveryTick` is set or the thermal state is serious or worse.
 public struct SnapshotCollector: Sendable {
     public var parameters: SamplingParameters {
         didSet {
             history.windowSeconds = parameters.windowSeconds
-            cpuWindow.windowSeconds = parameters.topWindowSeconds
+            tops.configure(windowSeconds: parameters.topWindowSeconds, minutes: parameters.topMinutes)
         }
     }
     public private(set) var history: ProcessHistory
-    /// CPU per group over the last `topWindowSeconds`: the popover's Top CPU.
-    public private(set) var cpuWindow: CPUWindow
+    /// CPU per group over the last `topWindowSeconds` and the latest processes: the
+    /// menu's Top CPU and Top Memory, readable from another thread.
+    public let tops: TopsSource
+    /// A copy of the window of `tops`.
+    public var cpuWindow: CPUWindow { tops.window }
     /// The last ps failure, if the latest run failed.
     public private(set) var psError: String?
+    /// Thread CPU of `tick` and `pollSimulatorChildren` by phase; the caller takes it.
+    public var phases = PhaseCost()
 
     private let libproc: any LibprocReader
     private let ps: any PsReader
@@ -79,7 +94,7 @@ public struct SnapshotCollector: Sendable {
     ) {
         self.parameters = parameters
         self.history = ProcessHistory(windowSeconds: parameters.windowSeconds)
-        self.cpuWindow = CPUWindow(windowSeconds: parameters.topWindowSeconds)
+        self.tops = TopsSource(windowSeconds: parameters.topWindowSeconds, minutes: parameters.topMinutes)
         self.libproc = libproc
         self.ps = ps
         self.hostCPU = hostCPU
@@ -94,6 +109,7 @@ public struct SnapshotCollector: Sendable {
 
     @discardableResult
     public mutating func tick(time: Double = MonotonicClock.now(), date: Date = Date()) -> Snapshot {
+        let readStart = PhaseCost.threadNanos()
         var readings = libproc.readProcesses()
         let host = hostCPU.read()
         let thermalState = parameters.forceThermalState ?? thermal.read()
@@ -111,15 +127,23 @@ public struct SnapshotCollector: Sendable {
         }
         let psRan = readings.contains { $0.cpuSource == .ps }
         updateSimulators(readings)
-        let present = Set(readings.map(\.identity))
-        let exited = polled.values.filter { !present.contains($0.identity) }
-            .sorted { $0.startMicros < $1.startMicros }.map(\.exitedSample)
+        var exited: [ProcessSample] = []
+        if !polled.isEmpty {
+            let present = Set(readings.map(\.identity))
+            exited = polled.values.filter { !present.contains($0.identity) }
+                .sorted { $0.startMicros < $1.startMicros }.map(\.exitedSample)
+        }
         polled = [:]
-        let snapshot = history.record(
-            readings, host: host, memory: memory.read(), thermal: thermalState,
-            psRan: psRan, time: time, date: date, simulators: simulators, exited: exited
-        )
-        cpuWindow.record(snapshot)
+        let memoryTotals = memory.read()
+        phases.add(.read, nanos: PhaseCost.threadNanos() - readStart)
+        let snapshot = phases.measure(.record) {
+            history.record(
+                readings, host: host, memory: memoryTotals, thermal: thermalState,
+                psRan: psRan, time: time, date: date, simulators: simulators, exited: exited
+            )
+        }
+        let tops = tops
+        phases.measure(.window) { tops.record(snapshot) }
         return snapshot
     }
 
@@ -128,9 +152,11 @@ public struct SnapshotCollector: Sendable {
     /// reading. The next tick records the ones that exited in `Snapshot.exited`.
     public mutating func pollSimulatorChildren() {
         guard !launchds.isEmpty else { return }
+        let start = PhaseCost.threadNanos()
         for reading in libproc.readChildren(of: Set(launchds.keys.map(\.pid))) {
             polled[reading.identity] = reading
         }
+        phases.add(.poll, nanos: PhaseCost.threadNanos() - start)
     }
 
     /// Tracks the `launchd_sim` processes; reads the argv of a new one (cached by
@@ -150,12 +176,19 @@ public struct SnapshotCollector: Sendable {
         }.sorted { $0.launchd.pid < $1.launchd.pid }
     }
 
+    /// The next tick runs ps (the menu just opened, so its tops include root
+    /// processes' recent CPU).
+    public mutating func runPsNextTick() {
+        lastPsTime = nil
+    }
+
     private func shouldRunPs(thermal: ThermalState, time: Double) -> Bool {
         if parameters.psEveryTick || thermal >= .serious { return true }
         guard let lastPsTime else { return true }
+        let interval = parameters.menuOpen ? parameters.psOpenIntervalSeconds : parameters.psIntervalSeconds
         // Half a tick of slack: ticks drift by milliseconds, and a run due at 30 s
         // must not slip to the tick at 32 s.
-        return time - lastPsTime >= parameters.psIntervalSeconds - parameters.intervalSeconds / 2
+        return time - lastPsTime >= interval - parameters.intervalSeconds / 2
     }
 
     /// Fills CPU (and memory, when rusage gave none) from ps rows into readings that

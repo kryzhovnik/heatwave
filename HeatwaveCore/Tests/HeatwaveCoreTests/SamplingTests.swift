@@ -109,9 +109,9 @@ private extension ProcessHistory {
         history.record([reading(pid: 1, cpu: nil), reading(pid: 2, cpu: 1_000_000_000)], at: 2)
         history.record([reading(pid: 1, cpu: 4_000_000_000)], at: 4)
         let one = ProcessIdentity(pid: 1, startMicros: 1_000)
-        #expect(history.cpuSeries[one]?.map(\.time) == [0, 4])
-        #expect(abs(history.cpuSeries[one]!.last!.percent - 100) < 1e-9)
-        #expect(history.cpuSeries[ProcessIdentity(pid: 2, startMicros: 1_000)] == nil)
+        #expect(history.cpuSeries(one)?.map(\.time) == [0, 4])
+        #expect(abs(history.cpuSeries(one)!.last!.percent - 100) < 1e-9)
+        #expect(history.cpuSeries(ProcessIdentity(pid: 2, startMicros: 1_000)) == nil)
     }
 
     @Test func cpuSeriesKeepsOnlyTheWindow() {
@@ -119,16 +119,30 @@ private extension ProcessHistory {
         for time in stride(from: 0.0, through: 30, by: 2) {
             history.record([reading(cpu: UInt64(time) * 1_000_000_000, lifetime: 1)], at: time)
         }
-        #expect(history.cpuSeries.values.first?.map(\.time) == [20, 22, 24, 26, 28, 30])
+        #expect(history.cpuSeries(ProcessIdentity(pid: 100, startMicros: 1_000))?.map(\.time) == [20, 22, 24, 26, 28, 30])
+    }
+
+    @Test func cpuSeriesStaysTheWindowOverManyTicks() {
+        // Points fall out in batches; the series still starts at the window.
+        var history = ProcessHistory(windowSeconds: 10)
+        for time in stride(from: 0.0, through: 400, by: 2) {
+            history.record([reading(cpu: UInt64(time) * 1_000_000_000, lifetime: 1)], at: time)
+            let times = history.cpuSeries(ProcessIdentity(pid: 100, startMicros: 1_000))!.map(\.time)
+            #expect(times == Array(stride(from: max(0, time - 10), through: time, by: 2)))
+        }
     }
 
     @Test func historyFromSnapshotsMatchesTheRecordedOne() {
         var recorded = ProcessHistory(windowSeconds: 300)
-        recorded.record([reading(cpu: 0, lifetime: 1)], at: 0)
-        recorded.record([reading(cpu: 1_000_000_000)], at: 2)
-        let replayed = ProcessHistory(windowSeconds: 300, snapshots: recorded.snapshots)
-        #expect(replayed.snapshots == recorded.snapshots)
-        #expect(replayed.cpuSeries == recorded.cpuSeries)
+        let snapshots = [
+            recorded.record([reading(cpu: 0, lifetime: 1)], at: 0),
+            recorded.record([reading(cpu: 1_000_000_000)], at: 2),
+        ]
+        let replayed = ProcessHistory(windowSeconds: 300, snapshots: snapshots)
+        let identity = ProcessIdentity(pid: 100, startMicros: 1_000)
+        #expect(replayed.ticks == recorded.ticks)
+        #expect(replayed.latest == recorded.latest)
+        #expect(replayed.cpuSeries(identity) == recorded.cpuSeries(identity))
     }
 
     @Test func unreadableProcessHasNoCPU() {
@@ -150,29 +164,28 @@ private extension ProcessHistory {
     @Test func keepsOnlyTheWindow() {
         var history = ProcessHistory(windowSeconds: 10)
         for time in stride(from: 0.0, through: 30, by: 2) { history.record([], at: time) }
-        #expect(history.snapshots.first!.time == 20)
-        #expect(history.snapshots.last!.time == 30)
-        #expect(history.snapshots.count == 6)
+        #expect(history.ticks.first!.time == 20)
+        #expect(history.ticks.last!.time == 30)
+        #expect(history.ticks.count == 6)
+        #expect(history.latest!.time == 30)
     }
 }
 
 @Suite struct PsReaderTests {
-    // Captured from /bin/ps -axo pid=,ppid=,rss=,time=,comm= on the owner's Mac.
+    // Captured from /bin/ps -axo pid=,ppid=,rss=,time= on the owner's Mac.
     static let output = """
-            1     0   9104 166:03.36 /sbin/launchd
-          355     1  13072  75:16.54 /usr/libexec/logd
-          511     1   4448   5:42.76 Core Audio Driver (MSTeamsAudioDevice.driver)
-          900   355    100   0:00.07 /Applications/Some App.app/Contents/MacOS/Some App
+            1     0   9104 166:03.36
+          355     1  13072  75:16.54
+          900   355    100   0:00.07
         garbage line
+          901   355    100   0:00.07 extra
         """
 
-    @Test func parsesRowsWithSpacesInTheCommand() {
+    @Test func parsesRows() {
         let rows = SystemPsReader.parse(Self.output)
-        #expect(rows.count == 4)
-        #expect(rows[0] == PsRow(pid: 1, ppid: 0, rssBytes: 9104 * 1024, cpuNanos: 9_963_360_000_000, command: "/sbin/launchd"))
-        #expect(rows[2].command == "Core Audio Driver (MSTeamsAudioDevice.driver)")
-        #expect(rows[3].command == "/Applications/Some App.app/Contents/MacOS/Some App")
-        #expect(rows[3].cpuNanos == 70_000_000)
+        #expect(rows.count == 3)
+        #expect(rows[0] == PsRow(pid: 1, ppid: 0, rssBytes: 9104 * 1024, cpuNanos: 9_963_360_000_000))
+        #expect(rows[2].cpuNanos == 70_000_000)
     }
 
     @Test func parsesTimeWithHoursAndDays() {
@@ -253,7 +266,7 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
     }
 
     @Test func psRunsOnTheFirstTickAndFillsRootCPU() {
-        ps.rows = [PsRow(pid: 20, ppid: 1, rssBytes: 4096, cpuNanos: 2_000_000_000, command: "/usr/sbin/rootd")]
+        ps.rows = [PsRow(pid: 20, ppid: 1, rssBytes: 4096, cpuNanos: 2_000_000_000)]
         var collector = collector()
         let snapshot = collector.tick(time: 0, date: Date(timeIntervalSince1970: 10))
         #expect(ps.calls == 1)
@@ -275,7 +288,7 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
     }
 
     @Test func rootCPUIsTheDeltaBetweenTwoPsRuns() {
-        ps.rows = [PsRow(pid: 20, ppid: 1, rssBytes: 1, cpuNanos: 2_000_000_000, command: "rootd")]
+        ps.rows = [PsRow(pid: 20, ppid: 1, rssBytes: 1, cpuNanos: 2_000_000_000)]
         var collector = collector()
         collector.tick(time: 0, date: Date(timeIntervalSince1970: 10))
         let between = collector.tick(time: 2, date: Date(timeIntervalSince1970: 12))
@@ -313,16 +326,34 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
         #expect(ps.calls == 2)
     }
 
+    @Test func psRunsOnOpenThenEveryOpenInterval() {
+        var collector = collector()  // ps every 30 s, every 10 s while the menu is open
+        collector.tick(time: 0, date: Date())
+        collector.tick(time: 2, date: Date())
+        #expect(ps.calls == 1)
+        // The menu opens at 3 s: ps on the next tick, then every 10 s.
+        collector.parameters.menuOpen = true
+        collector.runPsNextTick()
+        for time in stride(from: 4.0, through: 26, by: 2) { collector.tick(time: time, date: Date()) }
+        #expect(ps.calls == 4)  // 0, 4, 14, 24
+        // Closed again: back to every 30 s after the last run.
+        collector.parameters.menuOpen = false
+        for time in stride(from: 28.0, through: 56, by: 2) { collector.tick(time: time, date: Date()) }
+        #expect(ps.calls == 5)  // 54
+    }
+
     @Test func parametersFollowTheConfig() {
         var config = Config.default
         config.sample.intervalSeconds = 1
         config.ps.intervalSeconds = 10
+        config.ps.openIntervalSeconds = 5
         config.heavy.minutes = 0.5
         config.loop.sustainSeconds = 0
         config.debug.forceThermalState = .fair
         let parameters = SamplingParameters(config: config, psEveryTick: true)
         #expect(parameters.intervalSeconds == 1)
         #expect(parameters.psIntervalSeconds == 10)
+        #expect(parameters.psOpenIntervalSeconds == 5)
         #expect(parameters.forceThermalState == .fair)
         #expect(parameters.psEveryTick)
         // The longer of heavy (30 s) and loop (30 s) windows, plus a ps interval and two ticks.
@@ -341,7 +372,7 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
     @Test func psRowWithADifferentParentIsNotMerged() {
         var merged = readings
         SnapshotCollector.merge(
-            [PsRow(pid: 20, ppid: 99, rssBytes: 1, cpuNanos: 1, command: "other")],
+            [PsRow(pid: 20, ppid: 99, rssBytes: 1, cpuNanos: 1)],
             into: &merged, wallMicros: 100
         )
         #expect(merged[1].cpuNanos == nil)
@@ -510,8 +541,8 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
             ProcessReading(pid: 30, ppid: 1, uid: 262, name: "windowd", startMicros: 6),
         ]
         ps.rows = [
-            PsRow(pid: 11, ppid: 1, rssBytes: 9, cpuNanos: 5, command: "idle"),
-            PsRow(pid: 20, ppid: 1, rssBytes: 9, cpuNanos: 5, command: "rootd"),
+            PsRow(pid: 11, ppid: 1, rssBytes: 9, cpuNanos: 5),
+            PsRow(pid: 20, ppid: 1, rssBytes: 9, cpuNanos: 5),
         ]
         var collector = SnapshotCollector(
             libproc: FakeLibproc(readings: readings), ps: ps, hostCPU: FakeHost(), memory: FakeMemory(), thermal: FakeThermal()

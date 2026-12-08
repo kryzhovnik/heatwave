@@ -4,12 +4,16 @@ import Synchronization
 /// Reads processes through `sysctl` and libproc.
 ///
 /// - One `sysctl(KERN_PROC_ALL)` lists every process with pid, ppid, uid, comm and
-///   start time, root ones included (0.06 ms for 650 processes; `proc_listallpids`
-///   plus a `sysctl` per pid costs 4 ms, and `PROC_PIDT_SHORTBSDINFO` has no start time).
-/// - `proc_pid_rusage(RUSAGE_INFO_V4)` gives CPU time and footprint, but only for
-///   the user's own processes (EPERM for root and other users), so it is called
-///   only for processes with our uid.
+///   start time, root ones included (`proc_listallpids` plus a `sysctl` per pid costs
+///   4 ms, and `PROC_PIDT_SHORTBSDINFO` has no start time). It writes into a buffer
+///   kept between calls that grows when the list does not fit (ENOMEM), so a call
+///   is one `sysctl` with no size probe and no new buffer.
+/// - `proc_pid_rusage(RUSAGE_INFO_V0)` gives CPU time, footprint and start time, but
+///   only for the user's own processes (EPERM for root and other users), so it is
+///   called only for processes with our uid. V0 has every field read here and costs
+///   about a third less than V4 (0.39 against 0.57 µs a call over 409 processes).
 /// - `proc_pidpath` gives the path and the name; read once per process and cached.
+///   The cache is updated in place, and a process's `comm` is compared as bytes.
 /// - A quiet process (less than `quietPercent` of a core since its previous read) is
 ///   read on one call of `readProcesses` in `quietReadEvery` (by pid, so the reads
 ///   spread over the calls): most of the user's ~450 processes sleep, and rusage on
@@ -26,19 +30,47 @@ public final class SystemLibprocReader: LibprocReader {
     private struct State: Sendable {
         var entries: [ProcessIdentity: Entry] = [:]
         var calls = 0
+        /// The `KERN_PROC_ALL` buffer, kept between calls.
+        var buffer = ProcBuffer()
+    }
+
+    /// `kinfo_proc` holds kernel addresses, so it is not `Sendable`; they are never
+    /// followed here, and the buffer has one owner at a time (moved out of the lock).
+    private struct ProcBuffer: @unchecked Sendable {
+        var list: [kinfo_proc] = []
     }
 
     private struct Entry: Sendable {
         var name: String
         var path: String?
-        /// The 16-char `comm` the entry was read with: `exec` keeps pid and start
-        /// time but changes `comm`, so a changed `comm` means the path is stale.
-        var comm: String
+        /// The `comm` the entry was read with: `exec` keeps pid and start time but
+        /// changes `comm`, so a changed `comm` means the path is stale.
+        var comm: Comm
         /// The last rusage read: CPU and footprint, and when (mach ticks).
         var cpuNanos: UInt64?
         var memoryBytes: UInt64?
         var readTicks: UInt64 = 0
         var quiet = false
+        /// The number of the last call that listed the process.
+        var seen = 0
+    }
+
+    /// `kinfo_proc.p_comm` as bytes: at most 16 characters and a NUL.
+    private struct Comm: Equatable, Sendable {
+        var low: UInt64
+        var high: UInt64
+
+        init(_ info: kinfo_proc) {
+            (low, high) = withUnsafeBytes(of: info.kp_proc.p_comm) {
+                ($0.loadUnaligned(fromByteOffset: 0, as: UInt64.self), $0.loadUnaligned(fromByteOffset: 8, as: UInt64.self))
+            }
+        }
+
+        static func string(_ info: kinfo_proc) -> String {
+            withUnsafeBytes(of: info.kp_proc.p_comm) { raw in
+                String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+            }
+        }
     }
 
     /// `quietReadEvery` 1 reads every process on every call.
@@ -49,15 +81,23 @@ public final class SystemLibprocReader: LibprocReader {
     }
 
     public func readProcesses() -> [ProcessReading] {
-        let processes = Self.allProcesses()
-        let (known, call) = state.withLock { state in
+        // Out of the lock while reading: the sysctl can block for a minute.
+        var current = state.withLock { state in
             state.calls += 1
-            return (state.entries, state.calls)
+            return take(&state)
         }
-        var seen: [ProcessIdentity: Entry] = [:]
-        seen.reserveCapacity(processes.count)
-        let readings = read(processes, known: known, seen: &seen, call: call)
-        state.withLock { $0.entries = seen }
+        let count = Self.listAll(into: &current.buffer.list)
+        let buffer = current.buffer
+        let readings = buffer.list.withUnsafeBufferPointer { all in
+            read(all.prefix(count), state: &current, quietCall: current.calls)
+        }
+        // Forget the processes this call did not list.
+        let call = current.calls
+        if current.entries.count > readings.count {
+            let gone = current.entries.compactMap { $0.value.seen == call ? nil : $0.key }
+            for identity in gone { current.entries.removeValue(forKey: identity) }
+        }
+        state.withLock { $0 = current }
         return readings
     }
 
@@ -65,25 +105,36 @@ public final class SystemLibprocReader: LibprocReader {
     /// `proc_listchildpids` plus a sysctl per child for the start time. Measured: any
     /// `sysctl(KERN_PROC…)` can block for 30–75 s while a simulator boots.
     public func readChildren(of parents: Set<Int32>) -> [ProcessReading] {
-        let processes = Self.allProcesses().filter { parents.contains($0.kp_eproc.e_ppid) }
-        let known = state.withLock { $0.entries }
-        var seen: [ProcessIdentity: Entry] = [:]
-        // Every child is read: the crash-loop rule needs each one's CPU.
-        let readings = read(processes, known: known, seen: &seen, call: nil)
-        // Added to the cache, not replacing it: the next full read prunes it.
-        state.withLock { $0.entries.merge(seen) { _, new in new } }
+        var current = state.withLock { take(&$0) }
+        let count = Self.listAll(into: &current.buffer.list)
+        let buffer = current.buffer
+        // Every child is read: the crash-loop rule needs each one's CPU. Its entry is
+        // added to the cache; the next full read forgets it once it is gone.
+        let readings = buffer.list.withUnsafeBufferPointer { all in
+            read(all.prefix(count).lazy.filter { parents.contains($0.kp_eproc.e_ppid) }, state: &current, quietCall: nil)
+        }
+        state.withLock { $0 = current }
         return readings
     }
 
-    /// `call` is the number of the `readProcesses` call, which picks the quiet
+    /// Moves the state out of the lock, leaving an empty one, so it is mutated in
+    /// place (one owner, no copy) while unlocked.
+    private func take(_ state: inout State) -> State {
+        let current = state
+        state = State()
+        return current
+    }
+
+    /// `quietCall` is the number of the `readProcesses` call, which picks the quiet
     /// processes due for a read; nil reads every process.
     private func read(
-        _ processes: [kinfo_proc], known: [ProcessIdentity: Entry], seen: inout [ProcessIdentity: Entry], call: Int?
+        _ processes: some Sequence<kinfo_proc>, state: inout State, quietCall: Int?
     ) -> [ProcessReading] {
         let nowTicks = mach_absolute_time()
         let ownUID = getuid()
+        let call = state.calls
         var readings: [ProcessReading] = []
-        readings.reserveCapacity(processes.count)
+        readings.reserveCapacity(state.entries.count + 32)
 
         for info in processes {
             let pid = info.kp_proc.p_pid
@@ -92,28 +143,33 @@ public final class SystemLibprocReader: LibprocReader {
             let identity = ProcessIdentity(
                 pid: pid, startMicros: UInt64(start.tv_sec) * 1_000_000 + UInt64(start.tv_usec)
             )
-            let comm = withUnsafeBytes(of: info.kp_proc.p_comm) { raw in
-                String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+            let comm = Comm(info)
+            var index = state.entries.index(forKey: identity)
+            if index == nil || state.entries.values[index!].comm != comm {
+                state.entries[identity] = Self.entry(pid: pid, comm: comm, name: Comm.string(info))
+                index = state.entries.index(forKey: identity)
             }
-            var entry = known[identity].flatMap { $0.comm == comm ? $0 : nil } ?? Self.entry(pid: pid, comm: comm)
+            let entry = state.entries.values[index!]
             var reading = ProcessReading(
                 pid: pid, ppid: info.kp_eproc.e_ppid, uid: info.kp_eproc.e_ucred.cr_uid,
                 name: entry.name, path: entry.path, startMicros: identity.startMicros
             )
             if reading.uid == ownUID {
-                if entry.quiet, let call, (call + Int(pid)) % quietReadEvery != 0 {
+                if entry.quiet, let quietCall, (quietCall + Int(pid)) % quietReadEvery != 0 {
                     reading.cpuDeferred = true
                     reading.memoryBytes = entry.memoryBytes
                 } else if readUsage(into: &reading, nowTicks: nowTicks) {
-                    entry.quiet = isQuiet(previous: entry, cpuNanos: reading.cpuNanos!, nowTicks: nowTicks)
-                    entry.cpuNanos = reading.cpuNanos
-                    entry.memoryBytes = reading.memoryBytes
-                    entry.readTicks = nowTicks
+                    let quiet = isQuiet(previous: entry, cpuNanos: reading.cpuNanos!, nowTicks: nowTicks)
+                    state.entries.values[index!].quiet = quiet
+                    state.entries.values[index!].cpuNanos = reading.cpuNanos
+                    state.entries.values[index!].memoryBytes = reading.memoryBytes
+                    state.entries.values[index!].readTicks = nowTicks
                 } else if errno == ESRCH {
+                    state.entries.remove(at: index!)
                     continue  // exited during the scan
                 }
             }
-            seen[identity] = entry
+            state.entries.values[index!].seen = call
             readings.append(reading)
         }
         return readings
@@ -164,10 +220,10 @@ public final class SystemLibprocReader: LibprocReader {
     }
 
     private func readUsage(into reading: inout ProcessReading, nowTicks: UInt64) -> Bool {
-        var usage = rusage_info_v4()
+        var usage = rusage_info_v0()
         let result = withUnsafeMutablePointer(to: &usage) {
             $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
-                proc_pid_rusage(reading.pid, RUSAGE_INFO_V4, $0)
+                proc_pid_rusage(reading.pid, RUSAGE_INFO_V0, $0)
             }
         }
         guard result == 0 else { return false }
@@ -180,18 +236,29 @@ public final class SystemLibprocReader: LibprocReader {
         return true
     }
 
-    private static func allProcesses() -> [kinfo_proc] {
+    /// Lists every process into `buffer`, growing it when they do not fit; returns
+    /// how many it holds (0 on failure).
+    private static func listAll(into buffer: inout [kinfo_proc]) -> Int {
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
         let stride = MemoryLayout<kinfo_proc>.stride
-        for _ in 0..<3 {
-            var size = 0
-            guard sysctl(&mib, 3, nil, &size, nil, 0) == 0 else { return [] }
-            var buffer = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + 32)
-            size = buffer.count * stride
-            if sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 { return Array(buffer.prefix(size / stride)) }
-            guard errno == ENOMEM else { return [] }  // more processes than room: try again
+        if buffer.isEmpty { buffer = [kinfo_proc](repeating: kinfo_proc(), count: 1_024) }
+        for _ in 0..<4 {
+            var size = buffer.count * stride
+            if buffer.withUnsafeMutableBytes({ sysctl(&mib, 3, $0.baseAddress, &size, nil, 0) }) == 0 {
+                return size / stride
+            }
+            guard errno == ENOMEM else { return 0 }
+            // More processes than room: grow and try again.
+            buffer = [kinfo_proc](repeating: kinfo_proc(), count: buffer.count * 2)
         }
-        return []
+        return 0
+    }
+
+    /// A one-off list, for `startMicros(pid:)`.
+    private static func allProcesses() -> [kinfo_proc] {
+        var buffer: [kinfo_proc] = []
+        let count = listAll(into: &buffer)
+        return Array(buffer.prefix(count))
     }
 
     /// The basename of an executable path, or, when the basename is a version
@@ -210,13 +277,13 @@ public final class SystemLibprocReader: LibprocReader {
 
     /// The `proc_pidpath` basename (`comm` is cut at 16 characters); `comm` when the
     /// path is unreadable.
-    private static func entry(pid: pid_t, comm: String) -> Entry {
+    private static func entry(pid: pid_t, comm: Comm, name commName: String) -> Entry {
         var buffer = [CChar](repeating: 0, count: Int(4 * MAXPATHLEN))
         let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
         if length > 0 {
             let path = String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
             return Entry(name: displayName(path: path), path: path, comm: comm)
         }
-        return Entry(name: comm, path: nil, comm: comm)
+        return Entry(name: commName, path: nil, comm: comm)
     }
 }
