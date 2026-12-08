@@ -71,11 +71,11 @@ public enum Rules {
         let threshold = config.heavy.cpuPercent
         let window = config.heavy.minutes * 60
         let freshness = config.ps.intervalSeconds + 2 * config.sample.intervalSeconds
-        let coverage = Coverage(history.snapshots, from: now - window - freshness, config: config)
+        let coverage = Coverage(history.ticks, from: now - window - freshness, config: config)
         guard coverage.seconds(from: now - window, to: now) >= minimumCoverage * window else { return [] }
         var problems: [Problem] = []
         for process in latest.processes where !ignored.contains(process.name) {
-            guard let series = history.cpuSeries[process.identity], let last = series.last,
+            guard let series = history.cpuSeries(process.identity), let last = series.last,
                   now - last.time <= freshness,
                   let average = average(series, over: window, endingAt: last.time, coverage: coverage),
                   average >= threshold else { continue }
@@ -97,7 +97,7 @@ public enum Rules {
     /// the window; nil when the readings do not reach back to the window's start or
     /// less than `minimumCoverage` of the window is covered.
     static func average(
-        _ series: [ProcessHistory.CPUPoint], over window: Double, endingAt end: Double, coverage: Coverage
+        _ series: ArraySlice<ProcessHistory.CPUPoint>, over window: Double, endingAt end: Double, coverage: Coverage
     ) -> Double? {
         let start = end - window
         guard let first = series.first, first.time <= start else { return nil }
@@ -166,7 +166,7 @@ public enum Rules {
         let window = config.loop.windowSeconds
         let period = max(config.loop.sustainSeconds, window)
         let respawners = Set(config.loop.parents)
-        let coverage = Coverage(history.snapshots, from: latest.time - period, config: config)
+        let coverage = Coverage(history.ticks, from: latest.time - period, config: config)
         let covered = coverage.seconds(from: latest.time - period, to: latest.time)
         guard covered >= minimumCoverage * period, let earliest = coverage.segments.first?.startMicros else { return [] }
 
@@ -193,10 +193,10 @@ public enum Rules {
             if process.startMicros >= newest[key]?.startMicros ?? 0 { newest[key] = process }
         }
         // Only processes started after `earliest` count, and every one of them is in
-        // the young lists (`ProcessHistory.youngProcesses`), processes before exited.
-        for index in history.snapshots.indices.reversed() {
-            guard history.snapshots[index].time > latest.time - period - 3 * config.sample.intervalSeconds else { break }
-            for process in history.youngProcesses[index] { consider(process) }
+        // the young lists (`ProcessHistory.Tick.young`), processes before exited.
+        for tick in history.ticks.reversed() {
+            guard tick.time > latest.time - period - 3 * config.sample.intervalSeconds else { break }
+            for process in tick.young { consider(process) }
         }
         return cpu.compactMap { key, processes in
             newest[key].map { culprit in
@@ -251,7 +251,8 @@ public enum Rules {
         /// Oldest first, clipped to start at `from`.
         var segments: [Segment] = []
 
-        init(_ snapshots: [Snapshot], from start: Double, config: Config) {
+        init<Samples: RandomAccessCollection>(_ snapshots: Samples, from start: Double, config: Config)
+        where Samples.Element: SampleTime, Samples.Index == Int {
             let limit = 3 * config.sample.intervalSeconds
             guard let first = snapshots.lastIndex(where: { $0.time <= start }) ?? snapshots.indices.first else { return }
             for (a, b) in zip(snapshots[first...], snapshots[first...].dropFirst()) {

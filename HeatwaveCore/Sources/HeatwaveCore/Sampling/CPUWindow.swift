@@ -95,18 +95,20 @@ public struct CPUWindow: Sendable {
         for device in snapshot.simulators { devices[device.launchd.pid] = device }
 
         // The exited ones are simulator children at their last reading.
+        // One lookup per process, the entry mutated in place.
         for process in [snapshot.processes, snapshot.exited].joined() {
             let identity = process.identity
-            if processes[identity] == nil {
+            guard let index = processes.index(forKey: identity) else {
                 processes[identity] = Process(
                     group: Self.group(of: process, simulators: devices),
-                    startMicros: process.startMicros, seenAt: time
+                    startMicros: process.startMicros, first: process.cpuSeconds, last: process.cpuSeconds, seenAt: time
                 )
+                continue
             }
-            processes[identity]!.seenAt = time
+            processes.values[index].seenAt = time
             if let cpu = process.cpuSeconds {
-                if processes[identity]!.first == nil { processes[identity]!.first = cpu }
-                processes[identity]!.last = cpu
+                if processes.values[index].first == nil { processes.values[index].first = cpu }
+                processes.values[index].last = cpu
             }
         }
 
@@ -123,7 +125,8 @@ public struct CPUWindow: Sendable {
         }
         // A process last seen before the baseline used nothing in the window.
         if dropped, let baseline = checkpoints.first?.time {
-            processes = processes.filter { $0.value.seenAt >= baseline }
+            let gone = processes.compactMap { $0.value.seenAt >= baseline ? nil : $0.key }
+            for identity in gone { processes.removeValue(forKey: identity) }
         }
     }
 

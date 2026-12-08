@@ -109,9 +109,9 @@ private extension ProcessHistory {
         history.record([reading(pid: 1, cpu: nil), reading(pid: 2, cpu: 1_000_000_000)], at: 2)
         history.record([reading(pid: 1, cpu: 4_000_000_000)], at: 4)
         let one = ProcessIdentity(pid: 1, startMicros: 1_000)
-        #expect(history.cpuSeries[one]?.map(\.time) == [0, 4])
-        #expect(abs(history.cpuSeries[one]!.last!.percent - 100) < 1e-9)
-        #expect(history.cpuSeries[ProcessIdentity(pid: 2, startMicros: 1_000)] == nil)
+        #expect(history.cpuSeries(one)?.map(\.time) == [0, 4])
+        #expect(abs(history.cpuSeries(one)!.last!.percent - 100) < 1e-9)
+        #expect(history.cpuSeries(ProcessIdentity(pid: 2, startMicros: 1_000)) == nil)
     }
 
     @Test func cpuSeriesKeepsOnlyTheWindow() {
@@ -119,16 +119,30 @@ private extension ProcessHistory {
         for time in stride(from: 0.0, through: 30, by: 2) {
             history.record([reading(cpu: UInt64(time) * 1_000_000_000, lifetime: 1)], at: time)
         }
-        #expect(history.cpuSeries.values.first?.map(\.time) == [20, 22, 24, 26, 28, 30])
+        #expect(history.cpuSeries(ProcessIdentity(pid: 100, startMicros: 1_000))?.map(\.time) == [20, 22, 24, 26, 28, 30])
+    }
+
+    @Test func cpuSeriesStaysTheWindowOverManyTicks() {
+        // Points fall out in batches; the series still starts at the window.
+        var history = ProcessHistory(windowSeconds: 10)
+        for time in stride(from: 0.0, through: 400, by: 2) {
+            history.record([reading(cpu: UInt64(time) * 1_000_000_000, lifetime: 1)], at: time)
+            let times = history.cpuSeries(ProcessIdentity(pid: 100, startMicros: 1_000))!.map(\.time)
+            #expect(times == Array(stride(from: max(0, time - 10), through: time, by: 2)))
+        }
     }
 
     @Test func historyFromSnapshotsMatchesTheRecordedOne() {
         var recorded = ProcessHistory(windowSeconds: 300)
-        recorded.record([reading(cpu: 0, lifetime: 1)], at: 0)
-        recorded.record([reading(cpu: 1_000_000_000)], at: 2)
-        let replayed = ProcessHistory(windowSeconds: 300, snapshots: recorded.snapshots)
-        #expect(replayed.snapshots == recorded.snapshots)
-        #expect(replayed.cpuSeries == recorded.cpuSeries)
+        let snapshots = [
+            recorded.record([reading(cpu: 0, lifetime: 1)], at: 0),
+            recorded.record([reading(cpu: 1_000_000_000)], at: 2),
+        ]
+        let replayed = ProcessHistory(windowSeconds: 300, snapshots: snapshots)
+        let identity = ProcessIdentity(pid: 100, startMicros: 1_000)
+        #expect(replayed.ticks == recorded.ticks)
+        #expect(replayed.latest == recorded.latest)
+        #expect(replayed.cpuSeries(identity) == recorded.cpuSeries(identity))
     }
 
     @Test func unreadableProcessHasNoCPU() {
@@ -150,9 +164,10 @@ private extension ProcessHistory {
     @Test func keepsOnlyTheWindow() {
         var history = ProcessHistory(windowSeconds: 10)
         for time in stride(from: 0.0, through: 30, by: 2) { history.record([], at: time) }
-        #expect(history.snapshots.first!.time == 20)
-        #expect(history.snapshots.last!.time == 30)
-        #expect(history.snapshots.count == 6)
+        #expect(history.ticks.first!.time == 20)
+        #expect(history.ticks.last!.time == 30)
+        #expect(history.ticks.count == 6)
+        #expect(history.latest!.time == 30)
     }
 }
 

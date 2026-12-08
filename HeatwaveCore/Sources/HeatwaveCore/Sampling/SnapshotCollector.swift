@@ -120,9 +120,12 @@ public struct SnapshotCollector: Sendable {
         }
         let psRan = readings.contains { $0.cpuSource == .ps }
         updateSimulators(readings)
-        let present = Set(readings.map(\.identity))
-        let exited = polled.values.filter { !present.contains($0.identity) }
-            .sorted { $0.startMicros < $1.startMicros }.map(\.exitedSample)
+        var exited: [ProcessSample] = []
+        if !polled.isEmpty {
+            let present = Set(readings.map(\.identity))
+            exited = polled.values.filter { !present.contains($0.identity) }
+                .sorted { $0.startMicros < $1.startMicros }.map(\.exitedSample)
+        }
         polled = [:]
         let memoryTotals = memory.read()
         phases.add(.read, nanos: PhaseCost.threadNanos() - readStart)
