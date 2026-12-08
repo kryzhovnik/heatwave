@@ -1,12 +1,106 @@
 # Heatwave
 
-A personal macOS menu bar app that shows when the Mac heats up, a process holds a core,
-or a process crashes in a loop.
+A small macOS menu bar app that watches your Mac for heat, runaway processes, and crash loops, and offers one action for each problem.
+
+It started after an iOS simulator stayed booted overnight with `PosterBoard` crashing and restarting in a loop, heating the Mac at ~44% of a core while nothing pointed at it. Heatwave never acts on its own: it alerts you and lets you kill a process or shut down a simulator in one click.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/popover-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/popover-light.png">
+  <img alt="The Heatwave menu with a heavy process, the top CPU and memory users" src="docs/popover-light.png" width="360">
+</picture>
+
+## What it watches
+
+- **Heat** — macOS thermal state above `nominal` (`fair` is a warning; `serious` and `critical` are critical), naming the highest-CPU process.
+- **Heavy process** — a process averaging at least 80% of one core over 5 minutes (warning).
+- **Crash loop** — a process under `launchd_sim` or `launchd` spawning at least 4 new PIDs per 30 s and using at least 30% of one core together, averaged over 180 s (critical).
+
+A problem clears once its condition fails for 60 s, or right away when the process or simulator exits.
+
+## What you see
+
+- **Menu bar icon** — a monochrome wave glyph when normal, amber on a warning, red on a critical problem. No numbers or text.
+- **Menu** — current thermal state, total CPU, memory used, active problems with an `(x)` button for each action, Top CPU (3 rows with a `1m` / `5m` / `10m` switcher), Top Memory (3 rows), and Heatwave's own background CPU in the footer.
+- **Notifications** — one notification per problem episode with an action button (`Kill <name>` or `Shut Down`), withdrawn automatically when the problem clears.
+
+Actions re-check the target's PID and start time before acting, so a reused PID is never touched. Killing sends `SIGTERM` (only for processes owned by your user); stopping a simulator runs `xcrun simctl shutdown`.
+
+## Install
+
+Heatwave is built from source.
+
+**Requirements:** macOS 26 or later, Apple silicon (`arm64`), Xcode 27, and XcodeGen (`brew install xcodegen`).
+
+1. Clone the repo and open `project.yml`.
+2. Replace `DEVELOPMENT_TEAM` with your own Apple development team ID.
+3. Build and install:
 
 ```bash
 bin/install
 ```
 
-Once per Mac: allow Heatwave's notifications in System Settings > Notifications with
-the style **Alerts**, and approve it in System Settings > General > Login Items if the
-popover footer asks. Details and the debug arguments are in [AGENTS.md](AGENTS.md).
+`bin/install` generates `Heatwave.xcodeproj`, builds the Release app, quits any running copy, installs it to `~/Applications/Heatwave.app`, and opens it. The build script calls `bin/heavy`, which runs the build immediately when the optional `heavy` queue tool is not installed.
+
+## First run
+
+- **Notifications** — allow notifications when prompted, then open **System Settings > Notifications > Heatwave** and set the style to **Alerts** (banners hide the action button).
+- **Launch at login** — when opened from `~/Applications`, Heatwave registers itself as a login item. If macOS asks, or the menu footer says it needs approval, turn Heatwave on in **System Settings > General > Login Items**.
+
+## Configuration
+
+Heatwave reads `~/.config/heatwave/config.json5` (JSON5: comments and trailing commas are allowed). Click the gear button in the menu to create the file with all defaults and comments and open it in your editor.
+
+Changes reload on the next sample without a restart. If the file has a syntax or range error, Heatwave keeps the last good config and shows the error in the menu. Delete any key to use its built-in default.
+
+```json5
+{
+  heavy: {
+    cpu_percent: 80,      // percent of one core
+    minutes: 5,
+  },
+  loop: {
+    min_pids: 4,          // new PIDs of one executable under one parent
+    window_seconds: 30,
+    cpu_percent: 30,      // combined CPU, percent of one core
+    sustain_seconds: 180,
+    parents: ["launchd_sim", "launchd"],
+  },
+  episode: {
+    clear_seconds: 60,    // hold before clearing a problem
+  },
+  top: {
+    windows: [1, 5, 10],  // minutes for the Top CPU switcher
+  },
+  ignore_processes: [],   // process names no rule reports, e.g. ["ffmpeg"]
+}
+```
+
+## How it works
+
+- Samples every 2 s with `sysctl(KERN_PROC_ALL)` and `proc_pid_rusage` for your own processes; quiet processes (< 0.5% CPU) are checked every fifth tick.
+- Runs `/bin/ps` every 30 s to read root and other users' processes (every 10 s while the menu is open, and every tick while the thermal state is `serious` or `critical`).
+- Polls children of any running `launchd_sim` every 1 s between ticks so short-lived crashing daemons are still counted; simulator names come from `xcrun simctl list -j devices` only when the set of booted simulators changes.
+- Reads thermal state, total CPU, and memory through public macOS APIs (`ProcessInfo.thermalState`, `host_processor_info`, `host_statistics64`).
+- Treats gaps longer than three sample intervals (sleep, or `sysctl` stalls while a simulator boots) as missing data and judges a rule only when at least 80% of its period was sampled.
+- Costs about 0.3% of one core plus about 0.1% for `/bin/ps`, needs no root, makes no network requests, and is not sandboxed.
+
+## Development
+
+`project.yml` is the source of the Xcode project; `Heatwave.xcodeproj` and `Heatwave/Info.plist` are generated by `bin/build`.
+
+```bash
+bin/test                                                    # run HeatwaveCore tests
+bin/build                                                   # build Release app into build/
+cd HeatwaveCore && swift run heatwave-probe [--config PATH] # inspect samples and rule output
+```
+
+`heatwave-probe` prints snapshots, top processes, and active rules in the terminal (`--once`, `--quiet`, `--seconds N`).
+
+## Limitations
+
+- Requires macOS 26 or later on Apple silicon and must be signed with your own Apple development team.
+- Cannot kill processes owned by `root` or other users; only a simulator's `launchd_sim` gets a Shut Down action (`launchd` loops are reported with no action).
+- Root processes are sampled on the `/bin/ps` schedule (30 s by default), not every 2 s.
+- Not sandboxed and not intended for the Mac App Store.
+
