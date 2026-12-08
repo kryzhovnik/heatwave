@@ -4,11 +4,7 @@ A small macOS menu bar app that watches your Mac for heat, runaway processes, an
 
 It started after an iOS simulator stayed booted overnight with `PosterBoard` crashing and restarting in a loop, heating the Mac at ~44% of a core while nothing pointed at it. Heatwave never acts on its own: it alerts you and lets you kill a process or shut down a simulator in one click.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/popover-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/popover-light.png">
-  <img alt="The Heatwave menu with a heavy process, the top CPU and memory users" src="docs/popover-light.png" width="360">
-</picture>
+<img alt="The Heatwave menu open from the menu bar: a heavy process, the top CPU and memory users" src="docs/screenshot.png" width="490">
 
 ## What it watches
 
