@@ -148,7 +148,7 @@ private extension Config {
                 $0.loop.sustainSeconds = [0, 20, 60, 180][seed % 4]
                 $0.loop.parents = ["launchd_sim", "launchd", "bash"]
             }
-            let result = compare(snapshots) { _ in config }
+            let result = compare(snapshots, ignored: seed % 3 == 0 ? ["helper"] : []) { _ in config }
             #expect(result.mismatches.isEmpty, "seed \(seed): \(result.mismatches.prefix(3))")
             ticksWithGroups += result.ticksWithGroups
         }
@@ -158,8 +158,8 @@ private extension Config {
 
 /// Random histories with what the recordings lack: many old processes, reused
 /// pids, parents younger than a child with their pid, a parent that exits and comes
-/// back, gaps (a blocked sysctl, sleep), and wall-clock jumps forward while the
-/// monotonic time runs on.
+/// back, a child that execs or is adopted by launchd, gaps (a blocked sysctl,
+/// sleep), and wall-clock jumps forward while the monotonic time runs on.
 private struct HistoryGenerator {
     private var state: UInt64
 
@@ -251,6 +251,15 @@ private struct HistoryGenerator {
             for index in live.indices {
                 let age = time - live[index].born
                 live[index].sample.cpuSeconds = chance(0.05) ? nil : age * live[index].cpuPerSecond
+                // An exec: same pid and start, another executable and name.
+                if chance(0.02) {
+                    let name = names[int(0...3)]
+                    live[index].sample.name = name
+                    // Mostly a new path too; sometimes only the name differs.
+                    if !chance(0.3) { live[index].sample.path = chance(0.5) ? "/usr/bin/\(name)" : nil }
+                }
+                // Its parent exits: launchd adopts it.
+                if chance(0.02) { live[index].sample.ppid = 101 }
             }
             // A parent restarts: a new start time for its pid, younger than its children.
             if chance(0.02) {

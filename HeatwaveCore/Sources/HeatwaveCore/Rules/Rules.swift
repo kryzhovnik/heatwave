@@ -165,7 +165,8 @@ public enum Rules {
     ) -> [LoopAverage] {
         let window = config.loop.windowSeconds
         let period = max(config.loop.sustainSeconds, window)
-        let respawners = Set(config.loop.parents)
+        // A few names: comparing beats hashing all 600 names into a set.
+        let respawners = config.loop.parents
         let coverage = Coverage(history.ticks, from: latest.time - period, config: config)
         let covered = coverage.seconds(from: latest.time - period, to: latest.time)
         guard covered >= minimumCoverage * period, let earliest = coverage.segments.first?.startMicros else { return [] }
@@ -180,33 +181,78 @@ public enum Rules {
         }
         guard !parents.isEmpty else { return [] }
 
-        // Each child's largest cumulative CPU, and the newest child, per group. The
-        // integer compare on the start time comes first: this runs every tick.
-        var cpu: [LoopKey: [ProcessIdentity: Double]] = [:]
-        var newest: [LoopKey: ProcessSample] = [:]
-        func consider(_ process: ProcessSample) {
-            guard process.startMicros > earliest, let parent = parents[process.ppid],
-                  parent.startMicros <= process.startMicros, coverage.contains(micros: process.startMicros),
-                  !ignored.contains(process.name) else { return }
-            let key = LoopKey(parent: parent.identity, executable: process.executable)
-            cpu[key, default: [:]][process.identity] = max(cpu[key]?[process.identity] ?? 0, process.cpuSeconds ?? 0)
-            if process.startMicros >= newest[key]?.startMicros ?? 0 { newest[key] = process }
-        }
-        // Only processes started after `earliest` count, and every one of them is in
-        // the young lists (`ProcessHistory.Tick.young`), processes before exited.
+        // First every sighting of a process started after `earliest`, one entry per
+        // process, parent pid, executable and name, with its largest cumulative CPU
+        // and its last sighting: a process is in the young list of every tick that
+        // saw it, so this table is far smaller than the sightings, and its keys are
+        // integers. Only processes started after `earliest` count, and every one of
+        // them is in the young lists (`ProcessHistory.Tick.young`), processes before
+        // exited; the ticks are walked newest first.
+        var sightings: [Sighting.Key: [Sighting]] = [:]
+        var order = 0
         for tick in history.ticks.reversed() {
             guard tick.time > latest.time - period - 3 * config.sample.intervalSeconds else { break }
-            for process in tick.young { consider(process) }
+            for process in tick.young where process.startMicros > earliest {
+                order += 1
+                let key = Sighting.Key(identity: process.identity, ppid: process.ppid)
+                let cpu = process.cpuSeconds ?? 0
+                if let index = sightings.index(forKey: key) {
+                    if let variant = sightings.values[index].firstIndex(where: {
+                        $0.last.executable == process.executable && $0.last.name == process.name
+                    }) {
+                        sightings.values[index][variant].cpu = max(sightings.values[index][variant].cpu, cpu)
+                        sightings.values[index][variant].last = process
+                        sightings.values[index][variant].order = order
+                    } else {
+                        sightings.values[index].append(Sighting(last: process, cpu: cpu, order: order))
+                    }
+                } else {
+                    sightings[key] = [Sighting(last: process, cpu: cpu, order: order)]
+                }
+            }
+        }
+
+        // Then the rule's filters, once per entry, and the groups. Each child's
+        // largest cumulative CPU, and the newest child (the latest start, and of
+        // equal starts the last seen in the walk), per group.
+        var cpu: [LoopKey: [ProcessIdentity: Double]] = [:]
+        var newest: [LoopKey: Sighting] = [:]
+        for (key, variants) in sightings {
+            guard let parent = parents[key.ppid], parent.startMicros <= key.identity.startMicros,
+                  coverage.contains(micros: key.identity.startMicros) else { continue }
+            for sighting in variants where !ignored.contains(sighting.last.name) {
+                let group = LoopKey(parent: parent.identity, executable: sighting.last.executable)
+                cpu[group, default: [:]][key.identity] = max(cpu[group]?[key.identity] ?? 0, sighting.cpu)
+                if let current = newest[group],
+                   (current.last.startMicros, current.order) > (sighting.last.startMicros, sighting.order) { continue }
+                newest[group] = sighting
+            }
         }
         return cpu.compactMap { key, processes in
             newest[key].map { culprit in
                 LoopAverage(
-                    key: key, parent: parents[key.parent.pid]!, newest: culprit,
+                    key: key, parent: parents[key.parent.pid]!, newest: culprit.last,
                     startsPerWindow: Double(processes.count) / covered * window,
                     cpuPercent: processes.values.reduce(0, +) / covered * 100
                 )
             }
         }
+    }
+
+    /// The sightings of one process under one parent pid with one executable and
+    /// name, in the crash-loop scan.
+    private struct Sighting {
+        struct Key: Hashable {
+            var identity: ProcessIdentity
+            var ppid: Int32
+        }
+
+        /// The last one seen in the walk (newest tick first: the oldest sighting).
+        var last: ProcessSample
+        /// The largest cumulative CPU of all of them, seconds.
+        var cpu: Double
+        /// When `last` was seen in the walk.
+        var order: Int
     }
 
     /// One executable under one respawner.
