@@ -13,6 +13,8 @@ public struct SamplingParameters: Sendable, Equatable {
     public var windowSeconds: Double = 300 + 30 + 2 * 2
     /// The longest of `top.windows`, in seconds: how much history `CPUWindow` keeps.
     public var topWindowSeconds: Double = 600
+    /// `top.windows`, sorted, each once (`Config.Top.choices`).
+    public var topMinutes: [Double] = [1, 5, 10]
     /// Run ps on every tick (the popover is open, or the probe asks for it).
     public var psEveryTick = false
     /// `debug.force_thermal_state`: replaces the real thermal state everywhere.
@@ -27,6 +29,7 @@ public struct SamplingParameters: Sendable, Equatable {
         let longestRule = max(config.heavy.minutes * 60, config.loop.windowSeconds + config.loop.sustainSeconds)
         windowSeconds = longestRule + config.ps.intervalSeconds + 2 * config.sample.intervalSeconds
         topWindowSeconds = (config.top.windows.max() ?? 0) * 60
+        topMinutes = config.top.choices
         forceThermalState = config.debug.forceThermalState
         self.psEveryTick = psEveryTick
     }
@@ -42,12 +45,15 @@ public struct SnapshotCollector: Sendable {
     public var parameters: SamplingParameters {
         didSet {
             history.windowSeconds = parameters.windowSeconds
-            cpuWindow.windowSeconds = parameters.topWindowSeconds
+            tops.configure(windowSeconds: parameters.topWindowSeconds, minutes: parameters.topMinutes)
         }
     }
     public private(set) var history: ProcessHistory
-    /// CPU per group over the last `topWindowSeconds`: the popover's Top CPU.
-    public private(set) var cpuWindow: CPUWindow
+    /// CPU per group over the last `topWindowSeconds` and the latest processes: the
+    /// menu's Top CPU and Top Memory, readable from another thread.
+    public let tops: TopsSource
+    /// A copy of the window of `tops`.
+    public var cpuWindow: CPUWindow { tops.window }
     /// The last ps failure, if the latest run failed.
     public private(set) var psError: String?
     /// Thread CPU of `tick` and `pollSimulatorChildren` by phase; the caller takes it.
@@ -81,7 +87,7 @@ public struct SnapshotCollector: Sendable {
     ) {
         self.parameters = parameters
         self.history = ProcessHistory(windowSeconds: parameters.windowSeconds)
-        self.cpuWindow = CPUWindow(windowSeconds: parameters.topWindowSeconds)
+        self.tops = TopsSource(windowSeconds: parameters.topWindowSeconds, minutes: parameters.topMinutes)
         self.libproc = libproc
         self.ps = ps
         self.hostCPU = hostCPU
@@ -126,7 +132,8 @@ public struct SnapshotCollector: Sendable {
                 psRan: psRan, time: time, date: date, simulators: simulators, exited: exited
             )
         }
-        phases.measure(.window) { cpuWindow.record(snapshot) }
+        let tops = tops
+        phases.measure(.window) { tops.record(snapshot) }
         return snapshot
     }
 

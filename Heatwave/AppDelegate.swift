@@ -29,21 +29,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.notifications = notifications
         notifications.start()
 
-        let sampler = Sampler(configPath: options.configPath) { [model] state in
+        let sampler = Sampler(configPath: options.configPath, alwaysTops: options.renderPopover != nil) { [model] state in
             model.update(state)
             notifications.update(state.problems)
         }
         self.sampler = sampler
 
         let controller = StatusItemController(model: model) { [weak self] in self?.openConfig() }
-        controller.onPopoverOpenChange = { open in
+        controller.onPopoverOpenChange = { [model] open in
+            // Called before the menu's content exists: the first frame has the tops.
+            if open { model.showTops(sampler.tops.tops()) }
             Task { await sampler.setPopoverOpen(open) }
         }
         statusItemController = controller
         if options.openPopover {
-            // After the first full sample, so the menu opens at its final size.
+            // After the second sample, when Top CPU has data, so the menu opens at its
+            // final size.
             Task { [model] in
-                for await ready in Observations({ model.state.topCPU.contains { !$0.groups.isEmpty } }) where ready {
+                for await ready in Observations({ model.state.totalCPUPercent != nil }) where ready {
                     controller.showPopoverWhenPlaced()
                     return
                 }

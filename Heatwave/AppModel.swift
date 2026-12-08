@@ -37,9 +37,18 @@ final class AppModel {
         return defaults.object(forKey: topWindowKey) == nil ? nil : defaults.double(forKey: topWindowKey)
     }
 
-    /// Assigns only a changed state, so observers do not run for nothing.
+    /// Assigns only a changed state, so observers do not run for nothing. A state
+    /// without tops (the sampler skips them while the menu is closed) keeps the
+    /// current ones.
     func update(_ state: MonitorState) {
+        var state = state
+        if state.tops == nil { state.tops = self.state.tops }
         if state != self.state { self.state = state }
+    }
+
+    /// The tops computed when the menu opens, before its first frame.
+    func showTops(_ tops: Tops) {
+        if tops != state.tops { state.tops = tops }
     }
 
     /// The (x) button of a problem row.

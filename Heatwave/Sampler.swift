@@ -21,11 +21,20 @@ actor Sampler {
     private let log = Logger(subsystem: "io.samsonov.Heatwave", category: "Sampler")
     private let userID = getuid()
     private let publish: @MainActor @Sendable (MonitorState) -> Void
+    /// Compute the tops on every tick even while the menu is closed (`--render-popover`).
+    private let alwaysTops: Bool
+    /// The menu's tops as of the latest tick, for the main thread when the menu opens.
+    nonisolated let tops: TopsSource
 
-    init(configPath: String?, publish: @escaping @MainActor @Sendable (MonitorState) -> Void) {
+    init(
+        configPath: String?, alwaysTops: Bool = false,
+        publish: @escaping @MainActor @Sendable (MonitorState) -> Void
+    ) {
         let store = ConfigStore(path: configPath)
         self.store = store
         collector = SnapshotCollector(parameters: SamplingParameters(config: store.config))
+        tops = collector.tops
+        self.alwaysTops = alwaysTops
         self.publish = publish
     }
 
@@ -40,7 +49,8 @@ actor Sampler {
     }
 
     /// While the popover is open, ps runs on every tick so the top lists include
-    /// root processes.
+    /// root processes, and each tick computes the tops (`TopsSource`; the menu
+    /// computes them itself when it opens).
     func setPopoverOpen(_ open: Bool) {
         popoverOpen = open
         collector.parameters = parameters()
@@ -90,7 +100,7 @@ actor Sampler {
         return phases.measure(.tops) {
             MonitorState(
                 snapshot: snapshot, problems: problems,
-                topCPU: collector.cpuWindow.tops(MonitorState.topCount, minutes: store.config.top.choices),
+                tops: popoverOpen || alwaysTops ? collector.tops.tops() : nil,
                 configError: store.error,
                 psError: collector.psError, selfCPUPercent: recent?.totalPercent
             )
