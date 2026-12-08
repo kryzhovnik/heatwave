@@ -265,7 +265,7 @@ private func start(of process: ProcessSample) -> Double { Double(process.startMi
     @Test func udidFromLaunchdSimArguments() {
         let arguments = [
             "launchd_sim",
-            "/Users/kr/Library/Developer/CoreSimulator/Devices/C2097C5F-E30D-4867-8E0B-AD0C2D2A6CEC/data/var/run/launchd_bootstrap.plist",
+            "/Users/me/Library/Developer/CoreSimulator/Devices/C2097C5F-E30D-4867-8E0B-AD0C2D2A6CEC/data/var/run/launchd_bootstrap.plist",
         ]
         #expect(SimDevice.udid(inArguments: arguments) == "C2097C5F-E30D-4867-8E0B-AD0C2D2A6CEC")
         #expect(SimDevice.udid(inArguments: ["launchd_sim", "/elsewhere/launchd_bootstrap.plist"]) == nil)

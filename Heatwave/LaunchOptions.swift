@@ -14,7 +14,7 @@ import Foundation
 ///   notification once, right after it is posted (same key matching), as the user
 ///   would; it works without notification permission.
 /// - `--appearance light|dark`: draw the app in this appearance instead of the
-///   system's (screenshots of both without changing the owner's system setting).
+///   system's (screenshots of both without changing the system setting).
 struct LaunchOptions: Equatable, Sendable {
     var configPath: String?
     var openPopover = false

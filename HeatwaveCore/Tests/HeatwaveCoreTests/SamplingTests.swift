@@ -436,7 +436,7 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
 
 @Suite struct ProcessNameTests {
     @Test func versionedExecutableIsNamedByItsDirectory() {
-        #expect(SystemLibprocReader.displayName(path: "/Users/kr/.local/share/claude/versions/2.1.337") == "claude")
+        #expect(SystemLibprocReader.displayName(path: "/Users/me/.local/share/claude/versions/2.1.337") == "claude")
         #expect(SystemLibprocReader.displayName(path: "/opt/tool/1.2/3") == "tool")
         #expect(SystemLibprocReader.displayName(path: "/usr/bin/yes") == "yes")
         #expect(SystemLibprocReader.displayName(path: "/usr/local/bin/python3.12") == "python3.12")
