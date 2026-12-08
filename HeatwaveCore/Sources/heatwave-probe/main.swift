@@ -12,7 +12,8 @@ import HeatwaveCore
 //   heatwave-probe --record FILE --seconds N   also write every snapshot as JSON
 //   heatwave-probe --act-on-loop         perform the action of the first crash loop that fires, once
 //   heatwave-probe --quiet               print only when the problems change, and the probe's own CPU
-//                                        and the window tops once a minute (for measuring the sampler's cost)
+//                                        (by phase) and the window tops once a minute (for measuring the
+//                                        sampler's cost)
 //
 // While a simulator runs, its children are polled every sample.sim_interval_seconds
 // between samples, as in the app.
@@ -145,6 +146,8 @@ var selfCost = SelfCost()
 var collector = SnapshotCollector(parameters: SamplingParameters(config: store.config, psEveryTick: options.psEveryTick))
 var recorded: [Snapshot] = []
 let userID = getuid()
+/// The rules' thread CPU; the collector keeps its own phases.
+var phases = PhaseCost()
 
 /// Reloads the config if the file changed, then samples and evaluates the rules.
 @MainActor func tick() -> (Snapshot, [Problem]) {
@@ -153,7 +156,9 @@ let userID = getuid()
         collector.parameters = SamplingParameters(config: store.config, psEveryTick: options.psEveryTick)
     }
     let snapshot = collector.tick()
-    let problems = Rules.evaluate(history: collector.history, config: store.config, now: snapshot.time, userID: userID)
+    let problems = Rules.evaluate(
+        history: collector.history, config: store.config, now: snapshot.time, userID: userID, phases: &phases
+    )
     return (snapshot, problems)
 }
 
@@ -171,6 +176,9 @@ var lastSelfLine = MonotonicClock.now()
     if snapshot.time - lastSelfLine >= 60 {
         lastSelfLine = snapshot.time
         print("\(time)  processes \(snapshot.processes.count)  simulators \(snapshot.simulators.count)  \(selfCost.line())")
+        phases.add(collector.phases)
+        collector.phases = PhaseCost()
+        print("\(time)  phases: \(phases.take())")
         printWindowTops(collector.cpuWindow)
     }
     fflush(stdout)
@@ -181,6 +189,8 @@ var next = start
 let (first, firstProblems) = tick()
 recorded.append(first)
 selfCost = SelfCost()
+phases = PhaseCost()
+collector.phases = PhaseCost()
 if !options.once, !options.quiet { printSnapshot(first, problems: firstProblems, selfCost: selfCost, psError: collector.psError) }
 
 var acted = false

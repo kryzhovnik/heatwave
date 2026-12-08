@@ -50,6 +50,8 @@ public struct SnapshotCollector: Sendable {
     public private(set) var cpuWindow: CPUWindow
     /// The last ps failure, if the latest run failed.
     public private(set) var psError: String?
+    /// Thread CPU of `tick` and `pollSimulatorChildren` by phase; the caller takes it.
+    public var phases = PhaseCost()
 
     private let libproc: any LibprocReader
     private let ps: any PsReader
@@ -94,6 +96,7 @@ public struct SnapshotCollector: Sendable {
 
     @discardableResult
     public mutating func tick(time: Double = MonotonicClock.now(), date: Date = Date()) -> Snapshot {
+        let readStart = PhaseCost.threadNanos()
         var readings = libproc.readProcesses()
         let host = hostCPU.read()
         let thermalState = parameters.forceThermalState ?? thermal.read()
@@ -115,11 +118,15 @@ public struct SnapshotCollector: Sendable {
         let exited = polled.values.filter { !present.contains($0.identity) }
             .sorted { $0.startMicros < $1.startMicros }.map(\.exitedSample)
         polled = [:]
-        let snapshot = history.record(
-            readings, host: host, memory: memory.read(), thermal: thermalState,
-            psRan: psRan, time: time, date: date, simulators: simulators, exited: exited
-        )
-        cpuWindow.record(snapshot)
+        let memoryTotals = memory.read()
+        phases.add(.read, nanos: PhaseCost.threadNanos() - readStart)
+        let snapshot = phases.measure(.record) {
+            history.record(
+                readings, host: host, memory: memoryTotals, thermal: thermalState,
+                psRan: psRan, time: time, date: date, simulators: simulators, exited: exited
+            )
+        }
+        phases.measure(.window) { cpuWindow.record(snapshot) }
         return snapshot
     }
 
@@ -128,9 +135,11 @@ public struct SnapshotCollector: Sendable {
     /// reading. The next tick records the ones that exited in `Snapshot.exited`.
     public mutating func pollSimulatorChildren() {
         guard !launchds.isEmpty else { return }
+        let start = PhaseCost.threadNanos()
         for reading in libproc.readChildren(of: Set(launchds.keys.map(\.pid))) {
             polled[reading.identity] = reading
         }
+        phases.add(.poll, nanos: PhaseCost.threadNanos() - start)
     }
 
     /// Tracks the `launchd_sim` processes; reads the argv of a new one (cached by

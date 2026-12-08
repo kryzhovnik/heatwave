@@ -16,6 +16,8 @@ actor Sampler {
     private var loop: Task<Void, Never>?
     private var selfCost = SelfCost()
     private var lastSelfCostLog: Double?
+    /// Thread CPU per phase since the last self-cost log line.
+    private var phases = PhaseCost()
     private let log = Logger(subsystem: "io.samsonov.Heatwave", category: "Sampler")
     private let userID = getuid()
     private let publish: @MainActor @Sendable (MonitorState) -> Void
@@ -50,7 +52,13 @@ actor Sampler {
         var next = clock.now
         while !Task.isCancelled {
             let state = tick()
-            await publish(state)
+            let publish = publish
+            let nanos = await MainActor.run {
+                let start = PhaseCost.threadNanos()
+                publish(state)
+                return PhaseCost.threadNanos() - start
+            }
+            phases.add(.publish, nanos: nanos)
             // A tick that overran (or a wake from sleep) starts the next one now
             // instead of catching up with a burst.
             next = max(next.advanced(by: .seconds(collector.parameters.intervalSeconds)), clock.now)
@@ -71,18 +79,22 @@ actor Sampler {
             collector.parameters = parameters()
         }
         let snapshot = collector.tick()
-        let problems = episodes.update(
-            Rules.evaluate(history: collector.history, config: store.config, now: snapshot.time, userID: userID),
-            latest: snapshot, clearSeconds: store.config.episode.clearSeconds
+        let found = Rules.evaluate(
+            history: collector.history, config: store.config, now: snapshot.time, userID: userID, phases: &phases
         )
+        let problems = phases.measure(.publish) {
+            episodes.update(found, latest: snapshot, clearSeconds: store.config.episode.clearSeconds)
+        }
         let recent = selfCost.recent()
         logSelfCost(recent, now: snapshot.time)
-        return MonitorState(
-            snapshot: snapshot, problems: problems,
-            topCPU: collector.cpuWindow.tops(MonitorState.topCount, minutes: store.config.top.choices),
-            configError: store.error,
-            psError: collector.psError, selfCPUPercent: recent?.totalPercent
-        )
+        return phases.measure(.tops) {
+            MonitorState(
+                snapshot: snapshot, problems: problems,
+                topCPU: collector.cpuWindow.tops(MonitorState.topCount, minutes: store.config.top.choices),
+                configError: store.error,
+                psError: collector.psError, selfCPUPercent: recent?.totalPercent
+            )
+        }
     }
 
     /// Once a minute: the record of Heatwave's own cost (`log show … category
@@ -92,11 +104,15 @@ actor Sampler {
               let total = selfCost.read() else { return }
         lastSelfCostLog = now
         func format(_ value: Double) -> String { String(format: "%.2f%%", value) }
+        phases.add(collector.phases)
+        collector.phases = PhaseCost()
+        let phaseLine = phases.take(now: now)
         log.notice("""
             self-cost last \(Int(recent.elapsedSeconds.rounded()), privacy: .public) s: \
             own \(format(recent.ownPercent), privacy: .public) + children \(format(recent.childrenPercent), privacy: .public); \
             since launch (\(Int(total.elapsedSeconds), privacy: .public) s): \
-            own \(format(total.ownPercent), privacy: .public) + children \(format(total.childrenPercent), privacy: .public)
+            own \(format(total.ownPercent), privacy: .public) + children \(format(total.childrenPercent), privacy: .public); \
+            phases: \(phaseLine, privacy: .public)
             """)
     }
 

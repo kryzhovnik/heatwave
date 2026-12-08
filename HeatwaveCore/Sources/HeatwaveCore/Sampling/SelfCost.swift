@@ -69,3 +69,67 @@ public struct SelfCost: Sendable {
             + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6
     }
 }
+
+/// Where the sampler's own CPU goes: thread CPU time per phase of a tick, and the
+/// rest of the process's own CPU (other threads, wake-ups, the UI) as "other".
+/// Percent of one core since `init` or the last `take`.
+public struct PhaseCost: Sendable {
+    public enum Phase: String, CaseIterable, Sendable {
+        /// libproc, host CPU, thermal, memory totals and `/bin/ps` (its parent side).
+        case read
+        /// `ProcessHistory.record`: rates, CPU series, crash-loop index.
+        case record
+        /// `CPUWindow.record`.
+        case window
+        /// The simulator children's fast poll.
+        case poll
+        case heat, heavy, loop
+        /// Top CPU and Top Memory.
+        case tops
+        /// Episodes, notifications and the model update on the main thread.
+        case publish
+    }
+
+    private var nanos = [UInt64](repeating: 0, count: Phase.allCases.count)
+    private var startTime: Double
+    private var startOwn: Double
+
+    public init(now: Double = MonotonicClock.now()) {
+        startTime = now
+        startOwn = SelfCost.seconds(RUSAGE_SELF)
+    }
+
+    /// CPU time of the calling thread, nanoseconds.
+    public static func threadNanos() -> UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
+
+    public mutating func add(_ phase: Phase, nanos: UInt64) {
+        self.nanos[Phase.allCases.firstIndex(of: phase)!] += nanos
+    }
+
+    /// Runs `body` and adds its thread CPU time to `phase`. `body` must not suspend.
+    public mutating func measure<T>(_ phase: Phase, _ body: () throws -> T) rethrows -> T {
+        let start = Self.threadNanos()
+        defer { add(phase, nanos: Self.threadNanos() - start) }
+        return try body()
+    }
+
+    /// Adds another tally's phases (not its "other").
+    public mutating func add(_ other: PhaseCost) {
+        for index in nanos.indices { nanos[index] += other.nanos[index] }
+    }
+
+    /// "read 0.05% record 0.02% … other 0.10% (own 0.30% over 60 s)", and starts over.
+    public mutating func take(now: Double = MonotonicClock.now()) -> String {
+        let elapsed = now - startTime
+        let own = SelfCost.seconds(RUSAGE_SELF) - startOwn
+        guard elapsed > 0 else { return "" }
+        func percent(_ seconds: Double) -> String { String(format: "%.3f%%", seconds / elapsed * 100) }
+        let phases = zip(Phase.allCases, nanos).map { phase, nanos in
+            "\(phase.rawValue) \(percent(Double(nanos) / 1e9))"
+        }
+        let measured = Double(nanos.reduce(0, +)) / 1e9
+        self = PhaseCost(now: now)
+        return (phases + ["other \(percent(own - measured))"]).joined(separator: " ")
+            + " (own \(percent(own)) over \(Int(elapsed.rounded())) s)"
+    }
+}

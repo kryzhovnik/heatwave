@@ -8,12 +8,22 @@ public enum Rules {
     public static func evaluate(
         history: ProcessHistory, config: Config, now: Double, userID: UInt32
     ) -> [Problem] {
+        var phases = PhaseCost()
+        return evaluate(history: history, config: config, now: now, userID: userID, phases: &phases)
+    }
+
+    /// The same, adding each rule's thread CPU time to `phases`.
+    public static func evaluate(
+        history: ProcessHistory, config: Config, now: Double, userID: UInt32, phases: inout PhaseCost
+    ) -> [Problem] {
         guard let latest = history.latest else { return [] }
         let ignored = Set(config.ignoreProcesses)
         var problems: [Problem] = []
-        if let heat = heat(latest, ignored: ignored, userID: userID) { problems.append(heat) }
-        problems += heavy(history, latest: latest, config: config, ignored: ignored, now: now, userID: userID)
-        problems += crashLoop(history, latest: latest, config: config, ignored: ignored)
+        if let heat = phases.measure(.heat, { heat(latest, ignored: ignored, userID: userID) }) { problems.append(heat) }
+        problems += phases.measure(.heavy) {
+            heavy(history, latest: latest, config: config, ignored: ignored, now: now, userID: userID)
+        }
+        problems += phases.measure(.loop) { crashLoop(history, latest: latest, config: config, ignored: ignored) }
         return problems.worstFirst()
     }
 
