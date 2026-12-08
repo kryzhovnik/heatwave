@@ -192,10 +192,11 @@ public enum Rules {
             cpu[key, default: [:]][process.identity] = max(cpu[key]?[process.identity] ?? 0, process.cpuSeconds ?? 0)
             if process.startMicros >= newest[key]?.startMicros ?? 0 { newest[key] = process }
         }
-        for snapshot in history.snapshots.reversed() {
-            guard snapshot.time > latest.time - period - 3 * config.sample.intervalSeconds else { break }
-            for process in snapshot.processes { consider(process) }
-            for process in snapshot.exited { consider(process) }
+        // Only processes started after `earliest` count, and every one of them is in
+        // the young lists (`ProcessHistory.youngProcesses`), processes before exited.
+        for index in history.snapshots.indices.reversed() {
+            guard history.snapshots[index].time > latest.time - period - 3 * config.sample.intervalSeconds else { break }
+            for process in history.youngProcesses[index] { consider(process) }
         }
         return cpu.compactMap { key, processes in
             newest[key].map { culprit in
@@ -215,7 +216,7 @@ public enum Rules {
     }
 
     /// A group's averages over the crash-loop period.
-    struct LoopAverage {
+    struct LoopAverage: Equatable {
         var key: LoopKey
         var parent: ProcessSample
         /// The group's most recently started process.

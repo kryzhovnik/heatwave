@@ -14,6 +14,13 @@ public struct ProcessHistory: Sendable {
     public var windowSeconds: Double
     /// Oldest first.
     public private(set) var snapshots: [Snapshot] = []
+    /// For each of `snapshots`, its processes and exited processes that started after
+    /// the earliest date of the snapshots kept when it was appended, in that order:
+    /// the crash-loop rule looks only at processes started inside its period, which
+    /// lies inside the kept snapshots, so it scans these short lists instead of every
+    /// process of every snapshot. By age only, not by respawner: the config (and with
+    /// it `loop.parents`) can change at any time.
+    public private(set) var youngProcesses: [[ProcessSample]] = []
     /// The CPU readings of each process in the latest snapshot, oldest first, within
     /// the window. Ticks without CPU for the process (ps did not run) have no point.
     public private(set) var cpuSeries: [ProcessIdentity: [CPUPoint]] = [:]
@@ -114,7 +121,17 @@ public struct ProcessHistory: Sendable {
         let cutoff = snapshot.time - windowSeconds
         if let keep = snapshots.firstIndex(where: { $0.time >= cutoff }), keep > 0 {
             snapshots.removeFirst(keep)
+            youngProcesses.removeFirst(keep)
         }
+        // The earliest kept date, not this snapshot's date minus the window: a sleep
+        // or a clock change separates wall time from monotonic time, and a config
+        // reload can grow the window. A crash-loop period starts at a kept snapshot.
+        var earliest = snapshot.date
+        for kept in snapshots where kept.date < earliest { earliest = kept.date }
+        let since = UInt64(max(0, earliest.timeIntervalSince1970 * 1e6))
+        youngProcesses.append(
+            snapshot.processes.filter { $0.startMicros >= since } + snapshot.exited.filter { $0.startMicros >= since }
+        )
 
         // Mutated in place: copying every series on every tick costs more than the rest.
         let present = Set(snapshot.processes.map(\.identity))
