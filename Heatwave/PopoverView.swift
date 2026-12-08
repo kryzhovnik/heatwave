@@ -185,7 +185,7 @@ struct PopoverView: View {
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .padding(.trailing, 8)
-                    .help("Heatwave's own CPU over the last minute, percent of one core")
+                    .help("Heatwave's own CPU over the latest minute with this menu closed, percent of one core")
             }
             if let note = model.loginItemNote {
                 Button(note, action: LoginItem.openSettings)

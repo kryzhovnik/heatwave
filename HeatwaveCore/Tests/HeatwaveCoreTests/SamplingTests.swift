@@ -328,16 +328,34 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
         #expect(ps.calls == 2)
     }
 
+    @Test func psRunsOnOpenThenEveryOpenInterval() {
+        var collector = collector()  // ps every 30 s, every 10 s while the menu is open
+        collector.tick(time: 0, date: Date())
+        collector.tick(time: 2, date: Date())
+        #expect(ps.calls == 1)
+        // The menu opens at 3 s: ps on the next tick, then every 10 s.
+        collector.parameters.menuOpen = true
+        collector.runPsNextTick()
+        for time in stride(from: 4.0, through: 26, by: 2) { collector.tick(time: time, date: Date()) }
+        #expect(ps.calls == 4)  // 0, 4, 14, 24
+        // Closed again: back to every 30 s after the last run.
+        collector.parameters.menuOpen = false
+        for time in stride(from: 28.0, through: 56, by: 2) { collector.tick(time: time, date: Date()) }
+        #expect(ps.calls == 5)  // 54
+    }
+
     @Test func parametersFollowTheConfig() {
         var config = Config.default
         config.sample.intervalSeconds = 1
         config.ps.intervalSeconds = 10
+        config.ps.openIntervalSeconds = 5
         config.heavy.minutes = 0.5
         config.loop.sustainSeconds = 0
         config.debug.forceThermalState = .fair
         let parameters = SamplingParameters(config: config, psEveryTick: true)
         #expect(parameters.intervalSeconds == 1)
         #expect(parameters.psIntervalSeconds == 10)
+        #expect(parameters.psOpenIntervalSeconds == 5)
         #expect(parameters.forceThermalState == .fair)
         #expect(parameters.psEveryTick)
         // The longer of heavy (30 s) and loop (30 s) windows, plus a ps interval and two ticks.

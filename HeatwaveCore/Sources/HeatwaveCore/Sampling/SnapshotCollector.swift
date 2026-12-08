@@ -8,6 +8,8 @@ public struct SamplingParameters: Sendable, Equatable {
     public var simIntervalSeconds: Double = 1
     /// `ps.interval_seconds`: seconds between two runs of `/bin/ps`.
     public var psIntervalSeconds: Double = 30
+    /// `ps.open_interval_seconds`: the same while the menu is open.
+    public var psOpenIntervalSeconds: Double = 10
     /// How much history to keep: the longest rule window plus one ps interval and a
     /// tick, so a 5-minute rule on a root process has a reading old enough.
     public var windowSeconds: Double = 300 + 30 + 2 * 2
@@ -15,23 +17,27 @@ public struct SamplingParameters: Sendable, Equatable {
     public var topWindowSeconds: Double = 600
     /// `top.windows`, sorted, each once (`Config.Top.choices`).
     public var topMinutes: [Double] = [1, 5, 10]
-    /// Run ps on every tick (the popover is open, or the probe asks for it).
+    /// Run ps on every tick (the probe asks for it).
     public var psEveryTick = false
+    /// The menu is open: ps runs every `psOpenIntervalSeconds`.
+    public var menuOpen = false
     /// `debug.force_thermal_state`: replaces the real thermal state everywhere.
     public var forceThermalState: ThermalState?
 
     public init() {}
 
-    public init(config: Config, psEveryTick: Bool = false) {
+    public init(config: Config, psEveryTick: Bool = false, menuOpen: Bool = false) {
         intervalSeconds = config.sample.intervalSeconds
         simIntervalSeconds = config.sample.simIntervalSeconds
         psIntervalSeconds = config.ps.intervalSeconds
+        psOpenIntervalSeconds = config.ps.openIntervalSeconds
         let longestRule = max(config.heavy.minutes * 60, config.loop.windowSeconds + config.loop.sustainSeconds)
         windowSeconds = longestRule + config.ps.intervalSeconds + 2 * config.sample.intervalSeconds
         topWindowSeconds = (config.top.windows.max() ?? 0) * 60
         topMinutes = config.top.choices
         forceThermalState = config.debug.forceThermalState
         self.psEveryTick = psEveryTick
+        self.menuOpen = menuOpen
     }
 }
 
@@ -39,8 +45,9 @@ public struct SamplingParameters: Sendable, Equatable {
 /// root processes, and record the snapshot in the history. The app's `Sampler`
 /// actor calls `tick` on its interval; the probe calls it in a loop.
 ///
-/// ps runs every `psIntervalSeconds`, and on every tick while `psEveryTick` is set
-/// or the thermal state is serious or worse.
+/// ps runs every `psIntervalSeconds` (`psOpenIntervalSeconds` while the menu is
+/// open, and on the first tick after `runPsNextTick`), and on every tick while
+/// `psEveryTick` is set or the thermal state is serious or worse.
 public struct SnapshotCollector: Sendable {
     public var parameters: SamplingParameters {
         didSet {
@@ -169,12 +176,19 @@ public struct SnapshotCollector: Sendable {
         }.sorted { $0.launchd.pid < $1.launchd.pid }
     }
 
+    /// The next tick runs ps (the menu just opened, so its tops include root
+    /// processes' recent CPU).
+    public mutating func runPsNextTick() {
+        lastPsTime = nil
+    }
+
     private func shouldRunPs(thermal: ThermalState, time: Double) -> Bool {
         if parameters.psEveryTick || thermal >= .serious { return true }
         guard let lastPsTime else { return true }
+        let interval = parameters.menuOpen ? parameters.psOpenIntervalSeconds : parameters.psIntervalSeconds
         // Half a tick of slack: ticks drift by milliseconds, and a run due at 30 s
         // must not slip to the tick at 32 s.
-        return time - lastPsTime >= parameters.psIntervalSeconds - parameters.intervalSeconds / 2
+        return time - lastPsTime >= interval - parameters.intervalSeconds / 2
     }
 
     /// Fills CPU (and memory, when rusage gave none) from ps rows into readings that

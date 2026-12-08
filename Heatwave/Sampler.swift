@@ -16,6 +16,13 @@ actor Sampler {
     private var loop: Task<Void, Never>?
     private var selfCost = SelfCost()
     private var lastSelfCostLog: Double?
+    /// The self-cost the menu shows: the latest minute that the menu was closed all
+    /// through, so opening the menu (ps, tops, drawing) does not raise the number.
+    private var shownSelfCost: Double?
+    /// When the menu last closed, monotonic seconds.
+    private var menuClosedAt = 0.0
+    /// The menu was open at some point since the last self-cost log line.
+    private var menuOpenSinceLog = false
     /// Thread CPU per phase since the last self-cost log line.
     private var phases = PhaseCost()
     private let log = Logger(subsystem: "io.samsonov.Heatwave", category: "Sampler")
@@ -48,12 +55,20 @@ actor Sampler {
         loop = nil
     }
 
-    /// While the popover is open, ps runs on every tick so the top lists include
-    /// root processes, and each tick computes the tops (`TopsSource`; the menu
-    /// computes them itself when it opens).
+    /// While the popover is open, ps runs on the next tick and then every
+    /// `ps.open_interval_seconds` so the top lists include root processes, and each
+    /// tick computes the tops (`TopsSource`; the menu computes them itself when it
+    /// opens).
     func setPopoverOpen(_ open: Bool) {
+        guard open != popoverOpen else { return }
         popoverOpen = open
         collector.parameters = parameters()
+        if open {
+            collector.runPsNextTick()
+            menuOpenSinceLog = true
+        } else {
+            menuClosedAt = MonotonicClock.now()
+        }
     }
 
     private func run() async {
@@ -95,20 +110,25 @@ actor Sampler {
         let problems = phases.measure(.publish) {
             episodes.update(found, latest: snapshot, clearSeconds: store.config.episode.clearSeconds)
         }
-        let recent = selfCost.recent()
+        let now = MonotonicClock.now()
+        let recent = selfCost.recent(now: now)
+        if !popoverOpen, let recent, now - recent.elapsedSeconds >= menuClosedAt {
+            shownSelfCost = recent.totalPercent
+        }
         logSelfCost(recent, now: snapshot.time)
         return phases.measure(.tops) {
             MonitorState(
                 snapshot: snapshot, problems: problems,
                 tops: popoverOpen || alwaysTops ? collector.tops.tops() : nil,
                 configError: store.error,
-                psError: collector.psError, selfCPUPercent: recent?.totalPercent
+                psError: collector.psError, selfCPUPercent: shownSelfCost
             )
         }
     }
 
     /// Once a minute: the record of Heatwave's own cost (`log show … category
-    /// Sampler`), over the last minute and since launch.
+    /// Sampler`), over the last minute and since launch, by phase; marked when the
+    /// menu was open during the minute.
     private func logSelfCost(_ recent: SelfCost.Reading?, now: Double) {
         guard let recent, now - (lastSelfCostLog ?? selfCost.startTime) >= 60,
               let total = selfCost.read() else { return }
@@ -117,16 +137,18 @@ actor Sampler {
         phases.add(collector.phases)
         collector.phases = PhaseCost()
         let phaseLine = phases.take(now: now)
+        let menu = menuOpenSinceLog ? "; menu was open" : ""
+        menuOpenSinceLog = popoverOpen
         log.notice("""
             self-cost last \(Int(recent.elapsedSeconds.rounded()), privacy: .public) s: \
             own \(format(recent.ownPercent), privacy: .public) + children \(format(recent.childrenPercent), privacy: .public); \
             since launch (\(Int(total.elapsedSeconds), privacy: .public) s): \
             own \(format(total.ownPercent), privacy: .public) + children \(format(total.childrenPercent), privacy: .public); \
-            phases: \(phaseLine, privacy: .public)
+            phases: \(phaseLine, privacy: .public)\(menu, privacy: .public)
             """)
     }
 
     private func parameters() -> SamplingParameters {
-        SamplingParameters(config: store.config, psEveryTick: popoverOpen)
+        SamplingParameters(config: store.config, menuOpen: popoverOpen)
     }
 }

@@ -50,9 +50,12 @@ public struct Config: Equatable, Sendable {
 
     public struct Ps: Equatable, Sendable {
         /// Seconds between two runs of `/bin/ps`, which reads root processes' CPU.
-        /// It also runs on every sample while the popover is open or the Mac is hot
-        /// (thermal state serious or critical).
+        /// It also runs on every sample while the Mac is hot (thermal state serious
+        /// or critical).
         public var intervalSeconds: Double = 30
+        /// Seconds between two runs while the menu is open; it also runs on the first
+        /// sample after the menu opens.
+        public var openIntervalSeconds: Double = 10
         public init() {}
     }
 
@@ -168,6 +171,7 @@ extension Config {
             problems.append("loop.sustain_seconds must be at least 0, got \(format(loop.sustainSeconds))")
         }
         positive(ps.intervalSeconds, "ps.interval_seconds")
+        positive(ps.openIntervalSeconds, "ps.open_interval_seconds")
         if !(episode.clearSeconds >= 0 && episode.clearSeconds.isFinite) {
             problems.append("episode.clear_seconds must be at least 0, got \(format(episode.clearSeconds))")
         }
@@ -270,11 +274,14 @@ extension Config.Loop: Decodable {
 extension Config.Ps: Decodable {
     enum CodingKeys: String, CodingKey {
         case intervalSeconds = "interval_seconds"
+        case openIntervalSeconds = "open_interval_seconds"
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         intervalSeconds = try c.decodeIfPresent(Double.self, forKey: .intervalSeconds) ?? Self().intervalSeconds
+        openIntervalSeconds = try c.decodeIfPresent(Double.self, forKey: .openIntervalSeconds)
+            ?? Self().openIntervalSeconds
     }
 }
 
@@ -360,8 +367,10 @@ extension Config {
 
       ps: {
         // Seconds between two reads of root processes' CPU with /bin/ps. It also
-        // runs on every sample while the menu is open or the Mac is hot.
+        // runs on every sample while the Mac is hot.
         interval_seconds: 30,
+        // The same while the menu is open; it also runs right after the menu opens.
+        open_interval_seconds: 10,
       },
 
       episode: {

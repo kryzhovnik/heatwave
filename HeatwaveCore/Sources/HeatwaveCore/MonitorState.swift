@@ -18,7 +18,8 @@ public struct MonitorState: Equatable, Sendable {
     public var configError: String?
     public var psError: String?
     /// Heatwave's own CPU and its children's (ps), percent of one core, averaged
-    /// over the last minute (`SelfCost.recent`).
+    /// over the latest minute that the menu was closed all through
+    /// (`SelfCost.recent`): looking at the menu costs CPU of its own.
     public var selfCPUPercent: Double?
 
     /// Rows of each top.

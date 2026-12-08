@@ -7,7 +7,7 @@ import HeatwaveCore
 //                                        CPU over each of top.windows (the popover's Top CPU), top 5 by memory
 //   heatwave-probe --config PATH         read the config from PATH (default ~/.config/heatwave/config.json5)
 //   heatwave-probe --once                one comparable sample (two readings, one interval apart)
-//   heatwave-probe --ps-every-tick       run /bin/ps on every tick (the popover-open mode)
+//   heatwave-probe --ps-every-tick       run /bin/ps on every tick
 //   heatwave-probe --seconds N           stop after N seconds
 //   heatwave-probe --record FILE --seconds N   also write every snapshot as JSON
 //   heatwave-probe --act-on-loop         perform the action of the first crash loop that fires, once
