@@ -74,9 +74,12 @@ public enum Rules {
         let coverage = Coverage(history.ticks, from: now - window - freshness, config: config)
         guard coverage.seconds(from: now - window, to: now) >= minimumCoverage * window else { return [] }
         var problems: [Problem] = []
-        for process in latest.processes where !ignored.contains(process.name) {
+        for process in latest.processes where ignored.isEmpty || !ignored.contains(process.name) {
+            // No reading at or above the threshold: the average (weights at most the
+            // covered seconds) cannot reach it either; this skips most processes
+            // before the per-reading coverage arithmetic.
             guard let series = history.cpuSeries(process.identity), let last = series.last,
-                  now - last.time <= freshness,
+                  now - last.time <= freshness, series.contains(where: { $0.percent >= threshold }),
                   let average = average(series, over: window, endingAt: last.time, coverage: coverage),
                   average >= threshold else { continue }
             let identity = process.identity
