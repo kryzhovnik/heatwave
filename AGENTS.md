@@ -12,7 +12,8 @@ bin/install   # build, install to ~/Applications/Heatwave.app, open it
 cd HeatwaveCore && swift run heatwave-probe   # what the sampler sees, which rules fire
 ```
 
-`bin/heavy` queues heavy commands when the `heavy` tool is installed, else runs them at once.
+`bin/heavy` queues heavy commands when the `heavy` tool is installed and waits for a busy CPU,
+else runs them at once.
 App launch arguments for checks and screenshots are listed in `Heatwave/LaunchOptions.swift`;
 `scripts/` holds short configs and a synthetic crash loop for them.
 

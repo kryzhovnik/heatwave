@@ -14,8 +14,52 @@ set -euo pipefail
 # without heavy or that file, the command runs at once. The command runs under
 # nice, a suite with at most HEAVY_SUITE_WORKERS test workers, and a check with
 # at most HEAVY_CHECK_WORKERS RuboCop or Vitest workers. A count already set wins.
+#
+# A slot counts queued commands only, so a command that got one also waits until
+# the CPU of the whole machine is below HEAVY_BUSY_CPU percent, whoever uses it.
+# After HEAVY_BUSY_TIMEOUT seconds (or a shorter HEAVY_TIMEOUT) it runs anyway.
+# Without HEAVY_BUSY_CPU, or inside a held slot, there is no such wait.
 
 usage() { sed -n '7,10p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
+
+# Percent of all cores in use over a few seconds; empty when top cannot tell.
+cpu_used() {
+  top -l 2 -s "${HEAVY_BUSY_SAMPLE:-3}" -n 0 2>/dev/null |
+    awk '/^CPU usage/ { idle = $7 } END { if (idle != "") print 100 - int(idle) }' || true
+}
+
+# A busy machine is free again after two free samples in a row: a test suite has
+# short quiet moments.
+wait_for_cpu() {
+  local limit="${HEAVY_BUSY_TIMEOUT:-600}" needed=1 free=0 used
+  if [[ -n "${HEAVY_TIMEOUT:-}" ]] && (( HEAVY_TIMEOUT < limit )); then limit="$HEAVY_TIMEOUT"; fi
+  SECONDS=0
+  while true; do
+    used="$(cpu_used)"
+    if [[ -z "$used" ]] || (( used < HEAVY_BUSY_CPU )); then
+      free=$((free + 1))
+      if (( free >= needed )); then break; fi
+      continue
+    fi
+    if (( SECONDS >= limit )); then
+      echo "bin/heavy: the CPU is still ${used}% busy after ${SECONDS}s; running anyway, so failures that depend on timing are not reliable" >&2
+      return
+    fi
+    if (( needed == 1 )); then
+      echo "bin/heavy: the CPU is ${used}% busy with other work; waiting up to ${limit}s for it" >&2
+    fi
+    needed=2
+    free=0
+  done
+  if (( needed == 2 )); then echo "bin/heavy: the CPU is free after ${SECONDS}s; running" >&2; fi
+}
+
+# Internal: the command that heavy starts once it holds the slot.
+if [[ "${1:-}" == "--when-free" ]]; then
+  shift
+  wait_for_cpu
+  exec "$@"
+fi
 
 [[ $# -ge 3 && "$2" == "--" ]] || usage
 pool="$1"
@@ -53,6 +97,11 @@ fi
 if [[ -z "$slots" ]] || ! command -v heavy >/dev/null; then
   echo "bin/heavy: no queue (install heavy and set up $config); running at once" >&2
   exec nice -n 10 "$@"
+fi
+
+# Inside a held slot the CPU is busy with the command that holds it.
+if [[ -n "${HEAVY_BUSY_CPU:-}" && -z "${HEAVY_HELD:-}" && "$(uname)" == Darwin ]]; then
+  set -- "$(cd "$(dirname "$0")" && pwd)/heavy" --when-free "$@"
 fi
 
 exec nice -n 10 heavy --pool "$pool" --slots "$slots" -- "$@"
