@@ -36,19 +36,33 @@ public struct FactInput: Sendable {
     public func has(_ identity: ProcessIdentity) -> Bool { processes.contains { $0.identity == identity } }
 }
 
+public struct RunningApp: Codable, Sendable, Equatable {
+    public var process: ProcessSample
+    public var parts: [ProcessIdentity]
+    /// A terminal, an IDE, or an app with a live `claude` in it: idle CPU does not tell
+    /// that nobody needs it.
+    public var holdsWork: Bool
+
+    public init(process: ProcessSample, parts: [ProcessIdentity], holdsWork: Bool = false) {
+        self.process = process
+        self.parts = parts
+        self.holdsWork = holdsWork
+    }
+}
+
 public struct ProcessDetails: Codable, Sendable, Equatable {
     public var command: String
     public var directory: String?
     public var ports: [Int]
     /// The app that takes this process along when it quits.
-    public var app: ProcessSample?
+    public var app: RunningApp?
     /// The shell in which a session runs a command: the command is its child.
     public var isSessionShell = false
     /// Started by such a shell. A tool server of the session is not: it waits for work and
     /// has no usual duration.
     public var isSessionCommand = false
 
-    public init(command: String, directory: String? = nil, ports: [Int] = [], app: ProcessSample? = nil) {
+    public init(command: String, directory: String? = nil, ports: [Int] = [], app: RunningApp? = nil) {
         self.command = command
         self.directory = directory
         self.ports = ports
@@ -129,7 +143,10 @@ public enum FindingRules {
             let isRoot = owner == nil || parentOwner == nil || parent?.name == Ancestry.claudeName
                 || parent.flatMap { input.details[$0.identity] }?.isSessionShell == true
             guard isRoot else { continue }
-            let members = tree.descendants(of: process).filter { $0.name != Ancestry.claudeName }
+            let all = tree.descendants(of: process)
+            let members = all.filter { $0.name != Ancestry.claudeName }
+            // Such as `tmux`: it ends the sessions in it.
+            if owner == nil, members.count < all.count { continue }
             let finding: Finding? = if let owner {
                 owned(process, members, input.sessions.state(of: owner, running: running), input, limits)
             } else {
@@ -218,7 +235,7 @@ public enum FindingRules {
         let command = details?.command ?? process.name
         let bytes = memory(members)
         let name = subject(process, details)
-        let idle = idleSeconds(members, input) / 60
+        let idle = idleMinutes(members.map(\.identity), input)
         let lastCPU = lastActivity(members, input)
 
         if case .ended = owner {
@@ -227,7 +244,7 @@ public enum FindingRules {
                 key: "left-\(process.pid)", subject: name, kind: .forgotten,
                 text: "PID \(process.pid) \"\(clean(command))\"\(place(details)), \(ByteText.size(bytes)), running \(span(age)), "
                     + "\(lastCPU). Its owner session has ended.",
-                owner: owner, memoryBytes: bytes, target: .process(process.identity),
+                owner: owner, memoryBytes: bytes, lastUse: lastCPUUse(members, input), target: .process(process.identity),
                 action: .kill(process.identity, name: process.name),
                 notable: bytes >= limits.minMemoryBytes && (shortage(input) || idle >= limits.unusedHours * 60)
             )
@@ -238,7 +255,7 @@ public enum FindingRules {
                 key: "server-\(ports[0])", subject: name, kind: .server,
                 text: "server \(list), PID \(process.pid) \"\(clean(command))\"\(place(details)), \(ByteText.size(bytes)), "
                     + "running \(span(age)), \(lastCPU), last request unknown.",
-                owner: owner, memoryBytes: bytes, target: .process(process.identity),
+                owner: owner, memoryBytes: bytes, lastUse: lastCPUUse(members, input), target: .process(process.identity),
                 action: .kill(process.identity, name: process.name), notable: idle >= limits.unusedHours * 60
             )
         }
@@ -247,7 +264,7 @@ public enum FindingRules {
             return Finding(
                 key: "unused-\(process.pid)", subject: name, kind: .unused,
                 text: "PID \(process.pid) \"\(clean(command))\"\(place(details)), \(ByteText.size(bytes)), running \(span(age)), \(lastCPU).",
-                owner: owner, memoryBytes: bytes, target: .process(process.identity),
+                owner: owner, memoryBytes: bytes, lastUse: lastCPUUse(members, input), target: .process(process.identity),
                 action: .kill(process.identity, name: process.name), notable: true
             )
         }
@@ -258,7 +275,7 @@ public enum FindingRules {
             key: "hung-\(process.pid)", subject: name, kind: .hung,
             text: "PID \(process.pid) \"\(clean(command))\"\(place(details)), \(ByteText.size(bytes)), running \(span(age)), "
                 + "\(lastCPU), usual run \(span(usual / 60)).",
-            owner: owner, memoryBytes: bytes, target: .process(process.identity),
+            owner: owner, memoryBytes: bytes, lastUse: lastCPUUse(members, input), target: .process(process.identity),
             action: .kill(process.identity, name: process.name), notable: true
         )
     }
@@ -271,28 +288,46 @@ public enum FindingRules {
         let own = memory([process])
         let isMachine = process.name == virtualMachineName
         guard own >= limits.minMemoryBytes else { return nil }
-        let idle = idleSeconds([process], input) / 60
+        let idle = idleMinutes([process.identity], input)
         let unused = idle >= limits.unusedHours * 60
         guard isMachine || unused else { return nil }
         let details = input.details[process.identity]
         let started = date(process.identity)
         let app = details?.app
-        let action: Problem.Action = app.map { .quit($0.identity, name: $0.name) } ?? .kill(process.identity, name: process.name)
+        let limit = idleLimit(isMachine ? .virtualMachine : .unused, input, limits)
+        let canQuit = app.map { !$0.holdsWork && idleMinutes($0.parts, input) >= limit } ?? false
+        guard app == nil || canQuit || isMachine else { return nil }
+        let action: Problem.Action? = if let app { canQuit ? .quit(app.process.identity, name: app.process.name) : nil }
+            else { .kill(process.identity, name: process.name) }
+        let appName = app.map { clean($0.process.name) }
         let what = isMachine
-            ? "virtual machine\(app.map { " of \(clean($0.name))" } ?? "")"
-            : "\"\(clean(process.name))\"\(app.map { $0.identity == process.identity ? "" : " of \(clean($0.name))" } ?? "")"
+            ? "virtual machine\(appName.map { " of \($0)" } ?? "")"
+            : "\"\(clean(process.name))\"\(app?.process.identity == process.identity ? "" : appName.map { " of \($0)" } ?? "")"
+        let noButton = canQuit ? "" : appName.map { " \($0) is in use, so there is no button." } ?? ""
         return Finding(
-            key: isMachine ? "vm-\((app?.name ?? String(process.pid)).lowercased())" : "unused-\(process.pid)",
+            key: isMachine ? "vm-\((app?.process.name ?? String(process.pid)).lowercased())" : "unused-\(process.pid)",
             // Without an app nothing tells two machines apart after a restart.
-            subject: isMachine ? "virtual machine \(app?.name ?? "PID \(process.pid)")" : subject(process, details),
+            subject: isMachine ? "virtual machine \(app?.process.name ?? "PID \(process.pid)")" : subject(process, details),
             kind: isMachine ? .virtualMachine : .unused,
             text: "\(what), PID \(process.pid), \(ByteText.size(own)), started \(clock(started, now: input.now)), "
-                + lastActivity([process], input) + (isMachine ? ", what runs in it is unknown." : "."),
-            owner: .none, memoryBytes: own, target: .process(process.identity), action: action,
-            notable: isMachine
-                ? unused || (shortage(input) && idle >= limits.idleMinutes)
-                : true
+                + lastActivity([process], input) + (isMachine ? ", what runs in it is unknown." : ".") + noButton,
+            owner: .none, memoryBytes: own, lastUse: lastCPUUse([process], input), target: .process(process.identity), action: action,
+            notable: !isMachine || idle >= limit
         )
+    }
+
+    // MARK: Use
+
+    private static func idleLimit(_ kind: Finding.Kind, _ input: FactInput, _ limits: FindingLimits) -> Double {
+        switch kind {
+        case .hung: limits.hungMinutes
+        case .simulator, .virtualMachine, .forgotten: shortage(input) ? min(limits.idleMinutes, limits.unusedHours * 60) : limits.unusedHours * 60
+        default: limits.unusedHours * 60
+        }
+    }
+
+    private static func lastCPUUse(_ members: [ProcessSample], _ input: FactInput) -> Date? {
+        members.compactMap { input.activity[$0.identity]?.lastActive }.max()
     }
 
     // MARK: Text
@@ -306,16 +341,16 @@ public enum FindingRules {
         details?.directory.map { ", in \(clean(($0 as NSString).lastPathComponent))" } ?? ""
     }
 
-    private static func idleSeconds(_ members: [ProcessSample], _ input: FactInput) -> Double {
+    private static func idleMinutes(_ members: [ProcessIdentity], _ input: FactInput) -> Double {
         members.map { member in
-            input.activity[member.identity].map { input.awake.idleSeconds(since: $0.idleSince, now: input.now) } ?? 0
+            input.activity[member].map { input.awake.idleSeconds(since: $0.idleSince, now: input.now) / 60 } ?? 0
         }.min() ?? 0
     }
 
     private static func lastActivity(_ members: [ProcessSample], _ input: FactInput) -> String {
         let all = members.compactMap { input.activity[$0.identity] }
         guard let since = all.map(\.since).min() else { return "CPU use unknown" }
-        if let last = all.compactMap(\.lastActive).max() { return "last CPU use \(clock(last, now: input.now))" + sleepNote(last, input) }
+        if let last = lastCPUUse(members, input) { return "last CPU use \(clock(last, now: input.now))" + sleepNote(last, input) }
         return "no CPU use since \(clock(since, now: input.now)), when Heatwave began to watch it" + sleepNote(since, input)
     }
 

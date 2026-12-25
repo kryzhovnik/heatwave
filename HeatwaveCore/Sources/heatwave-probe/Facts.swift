@@ -61,6 +61,7 @@ func runStewardCases() async -> Never {
         } ask: { snapshot in
             let answer = try await SystemStewardRunner().ask(launch, text: snapshot, timeout: config.turnTimeoutSeconds)
             cost += answer.costUSD
+            if let notify = try? StewardAnswer.parse(answer.text).notify { print("     tells: \(notify.text)") }
             return answer.text
         }
         try? FileManager.default.removeItem(at: directory)

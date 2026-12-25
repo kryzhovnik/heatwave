@@ -1,0 +1,7 @@
+wake: problem 16:20. pressure: critical. swap 15.2 GB of 16.0 GB. thermal: nominal.
+findings:
+- key vm-claude: virtual machine of Claude, PID 901, 6.0 GB, started Dec 23 09:12, last CPU use 11:30, what runs in it is unknown. Claude is in use, so there is no button. owner: none (started by the user or the system).
+sessions: "Chat prototype" busy, 256 MB; "Course build" busy, 256 MB.
+open: none.
+journal: empty.
+user_rules: none.

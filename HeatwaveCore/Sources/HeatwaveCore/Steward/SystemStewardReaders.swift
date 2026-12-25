@@ -183,6 +183,8 @@ public struct SystemProcessDetailReader: ProcessDetailReader {
 
     public func mainExecutable(ofApp bundle: String) -> String? { Bundle(path: bundle)?.executablePath }
 
+    public func kind(ofApp bundle: String) -> AppKind { AppKind(info: Bundle(path: bundle)?.infoDictionary ?? [:]) }
+
     public func canRunVirtualMachines(executable: String) -> Bool {
         var code: SecStaticCode?
         var information: CFDictionary?

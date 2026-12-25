@@ -61,10 +61,12 @@ import Testing
             input.simulatorUses = [udid: use]
         }
 
-        mutating func machine(_ pid: Int32, memory: Double, started: Date, active: Date, app name: String?) {
+        mutating func machine(_ pid: Int32, memory: Double, started: Date, active: Date, app name: String?, appActive: Date? = nil) {
             let machine = process(pid, FindingRules.virtualMachineName, memory: memory, started: started, active: active)
-            let app = name.map { process(pid - 1, $0, started: started, active: input.now) }
-            input.details[machine.identity] = ProcessDetails(command: machine.name, app: app)
+            let app = name.map { process(pid - 1, $0, started: started, active: appActive ?? active) }
+            input.details[machine.identity] = ProcessDetails(
+                command: machine.name, app: app.map { RunningApp(process: $0, parts: [$0.identity, machine.identity]) }
+            )
         }
 
         var text: String {
@@ -163,11 +165,17 @@ import Testing
             scene.rules = [UserRule(subject: "virtual machine PID 812", key: "vm-812", date: Scene.date("10:00", daysAgo: 3))]
             return scene
         }(),
+        "9-machine-of-an-app-in-use": {
+            var scene = Scene("16:20", wake: "problem", pressure: .critical, swap: (15.2, 16))
+            scene.sessions([(10, "Course build", "busy"), (11, "Chat prototype", "busy")])
+            scene.machine(
+                901, memory: 6, started: Scene.date("09:12", daysAgo: 2), active: Scene.date("11:30"), app: "Claude", appActive: scene.input.now
+            )
+            return scene
+        }(),
     ]
 
     @Test func everyShippedCaseIsARealSnapshot() throws {
-        let shipped = try StewardResources.cases()
-        #expect(Set(shipped.map(\.name)) == Set(Self.scenes.keys))
         if ProcessInfo.processInfo.environment["HEATWAVE_WRITE_CASES"] != nil {
             let folder = ConventionTests.root.appending(path: "HeatwaveCore/Sources/HeatwaveCore/Resources/Steward/cases")
             for (name, scene) in Self.scenes {
@@ -175,6 +183,8 @@ import Testing
             }
             return
         }
+        let shipped = try StewardResources.cases()
+        #expect(Set(shipped.map(\.name)) == Set(Self.scenes.keys))
         for entry in shipped { #expect(entry.snapshot == Self.scenes[entry.name]?.text, "\(entry.name)") }
     }
 }

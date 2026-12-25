@@ -34,6 +34,8 @@ public struct FactCollector: Sendable {
     private let readers: FactReaders
     private var details: [ProcessIdentity: (name: String, details: ProcessDetails)] = [:]
     private var awake = AwakeTime()
+    /// By path, because reading a signature on every check is slow.
+    private var machineRunners: [String: Bool] = [:]
     private var lastSeen: Date?
 
     public init(readers: FactReaders = FactReaders()) { self.readers = readers }
@@ -117,6 +119,7 @@ public struct FactCollector: Sendable {
 
         let byPID = Self.byPID(snapshot)
         let minimum = FindingLimits(config).minMemoryBytes
+        var apps: [ProcessIdentity: RunningApp] = [:]
         for process in snapshot.processes where process.uid == userID {
             if var entry = details[process.identity]?.details {
                 entry.ports = readers.details.listeningPorts(pid: process.pid)
@@ -126,7 +129,11 @@ public struct FactCollector: Sendable {
                     command: CommandLineText.text(readers.details.arguments(pid: process.pid) ?? [process.name]),
                     directory: nil
                 )
-                entry.app = app(of: process, byPID)
+                if let main = app(of: process, snapshot, byPID) {
+                    let app = apps[main.identity] ?? running(main, snapshot)
+                    apps[main.identity] = app
+                    entry.app = app
+                }
                 input.details[process.identity] = entry
             }
         }
@@ -134,20 +141,50 @@ public struct FactCollector: Sendable {
         return input
     }
 
-    /// The app whose Quit ends this process: its own, or the one it is a part of. A command
-    /// in a terminal, or a tool from inside another app's bundle, has none.
-    private func app(of process: ProcessSample, _ byPID: [Int32: ProcessSample]) -> ProcessSample? {
+    /// The main process of the app whose Quit ends this process: its own, or the one it is
+    /// a part of. A command in a terminal, or a tool from inside another app's bundle, has none.
+    private mutating func app(of process: ProcessSample, _ snapshot: Snapshot, _ byPID: [Int32: ProcessSample]) -> ProcessSample? {
         let bundle = process.path.flatMap(Self.bundle)
-        if let bundle, process.path == readers.details.mainExecutable(ofApp: bundle) { return process }
-        guard let app = readers.details.responsible(pid: process.pid).flatMap({ byPID[$0] }),
-              let appBundle = app.path.flatMap(Self.bundle), app.path == readers.details.mainExecutable(ofApp: appBundle) else { return nil }
+        let main = bundle.flatMap { readers.details.mainExecutable(ofApp: $0) }
+        if main != nil, process.path == main { return process }
+        guard let app = readers.details.responsible(pid: process.pid).flatMap({ byPID[$0] }) else {
+            // macOS holds a helper that launchd started responsible for itself.
+            return main.flatMap { main in snapshot.processes.first { $0.path == main && $0.uid == process.uid } }
+        }
+        guard let appBundle = app.path.flatMap(Self.bundle), app.path == readers.details.mainExecutable(ofApp: appBundle) else { return nil }
         if bundle == appBundle { return app }
         // A machine is a process of macOS, outside every app.
         guard process.name == FindingRules.virtualMachineName else { return nil }
-        let runsMachines = byPID.values.contains { part in
-            part.path.map { Self.bundle($0) == appBundle && readers.details.canRunVirtualMachines(executable: $0) } ?? false
+        return runsMachines(appBundle, snapshot.processes) ? app : nil
+    }
+
+    private mutating func running(_ main: ProcessSample, _ snapshot: Snapshot) -> RunningApp {
+        let bundle = main.path.flatMap(Self.bundle)
+        let tree = FindingRules.Tree(snapshot.processes)
+        let roots = snapshot.processes.filter { process in
+            process.identity == main.identity || (bundle != nil && process.path.flatMap(Self.bundle) == bundle)
+                || readers.details.responsible(pid: process.pid) == main.pid
         }
-        return runsMachines ? app : nil
+        var parts: [ProcessIdentity: ProcessSample] = [:]
+        for part in roots.flatMap(tree.descendants) { parts[part.identity] = part }
+        let isWorkplace = switch bundle.map(readers.details.kind(ofApp:)) ?? .other {
+        case .terminalOrEditor: true
+        case .developerTool: !runsMachines(bundle!, snapshot.processes)
+        case .other: false
+        }
+        return RunningApp(
+            process: main, parts: Array(parts.keys),
+            holdsWork: isWorkplace || parts.values.contains { $0.name == Ancestry.claudeName }
+        )
+    }
+
+    private mutating func runsMachines(_ bundle: String, _ processes: [ProcessSample]) -> Bool {
+        for path in Set(processes.compactMap(\.path)) where Self.bundle(path) == bundle {
+            let canRun = machineRunners[path] ?? readers.details.canRunVirtualMachines(executable: path)
+            machineRunners[path] = canRun
+            if canRun { return true }
+        }
+        return false
     }
 
     /// `/Applications/Docker.app` for everything inside it.

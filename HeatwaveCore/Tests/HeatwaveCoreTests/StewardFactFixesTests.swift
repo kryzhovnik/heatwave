@@ -12,12 +12,19 @@ import Testing
         return FactCollector(readers: FactReaders(details: details, sessions: fake, machine: fake, queue: fake, git: FakeGit()))
     }
 
-    func findings(_ processes: [ProcessSample], details: FakeDetails, sessions: [ClaudeSession]? = [], awake hours: Double = 13, asleep: Double = 0) -> [Finding] {
+    func findings(
+        _ processes: [ProcessSample], details: FakeDetails, sessions: [ClaudeSession]? = [], awake hours: Double = 13, asleep: Double = 0,
+        busy: Set<Int32> = []
+    ) -> [Finding] {
         var facts = collector(details, sessions: sessions)
         let first = Facts.snapshot(processes)
         facts.observe(first, ignoring: [], userID: Facts.user)
         _ = facts.gather(first, problems: [], config: .init(), userID: Facts.user)
-        var last = Facts.snapshot(processes, at: hours * 3600)
+        var last = Facts.snapshot(processes.map { process in
+            var process = process
+            if busy.contains(process.pid) { process.cpuSeconds = (process.cpuSeconds ?? 0) + hours * 1800 }
+            return process
+        }, at: hours * 3600)
         last.date = last.date.addingTimeInterval(asleep * 3600)
         facts.observe(last, ignoring: [], userID: Facts.user)
         return FindingRules.evaluate(facts.gather(last, problems: [], config: .init(), userID: Facts.user), limits: limits)
@@ -55,6 +62,90 @@ import Testing
         let found = findings([Self.ghostty, browser, helper, tool], details: FakeDetails(apps: [41: 40, 43: 800]))
         #expect(found.first { $0.key == "unused-41" }?.action == .quit(browser.identity, name: "Browser"))
         #expect(found.first { $0.key == "unused-43" }?.action == .kill(tool.identity, name: "sourcekit-lsp"))
+    }
+
+    static let browser = Facts.process(40, "Browser", age: 9000, path: "/Applications/Browser.app/Contents/MacOS/Browser")
+    static let browserHelper = Facts.process(
+        41, "Helper", age: 9000, memory: 300 << 20, path: "/Applications/Browser.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper"
+    )
+
+    @Test func anAppInUseIsNotOfferedToQuit() {
+        let details = FakeDetails(apps: [41: 40, 45: 40])
+        var main = Self.browser
+        main.memoryBytes = 400 << 20
+        #expect(findings([main, Self.browserHelper], details: details, busy: [40]).isEmpty)
+        #expect(findings([main, Self.browserHelper], details: details, busy: [41]).isEmpty)
+        let download = Facts.process(45, "curl", age: 9000), child = Facts.process(46, "gzip", parent: 45, age: 9000)
+        #expect(findings([main, Self.browserHelper, download], details: details, busy: [45]).isEmpty)
+        #expect(findings([main, Self.browserHelper, download, child], details: details, busy: [46]).isEmpty)
+        #expect(findings([main, Self.browserHelper, download, child], details: details).map(\.action?.title) == ["Quit Browser", "Quit Browser"])
+    }
+
+    @Test func aHelperThatLaunchdStartedBelongsToItsRunningApp() {
+        #expect(findings([Self.browser, Self.browserHelper], details: FakeDetails(), busy: [40]).isEmpty)
+    }
+
+    @Test func anAppWithALiveSessionIsNoFinding() {
+        var main = Self.browser
+        main.memoryBytes = 400 << 20
+        let shell = Facts.process(50, "zsh", age: 9000), claude = Facts.process(51, "claude", parent: 50, age: 9000)
+        #expect(findings([main, shell, claude], details: FakeDetails(apps: [50: 40])).isEmpty)
+        #expect(findings([main, claude], details: FakeDetails(apps: [51: 40])).isEmpty)
+    }
+
+    @Test func aProcessWithALiveSessionBelowItIsNoFinding() {
+        let tmux = Facts.process(50, "tmux", age: 9000, memory: 400 << 20), claude = Facts.process(51, "claude", parent: 50, age: 9000)
+        #expect(findings([tmux, claude], details: FakeDetails()).isEmpty)
+    }
+
+    @Test func aTerminalOrAnIDEIsNoFinding() {
+        var main = Self.browser
+        main.memoryBytes = 400 << 20
+        for kind in [AppKind.terminalOrEditor, .developerTool] {
+            let details = FakeDetails(apps: [41: 40], kinds: ["/Applications/Browser.app": kind])
+            #expect(findings([main, Self.browserHelper], details: details).isEmpty)
+        }
+    }
+
+    @Test func aMachineOfAnAppInUseHasNoButton() throws {
+        let app = Facts.process(40, "Claude", age: 9000, path: "/Applications/Claude.app/Contents/MacOS/Claude")
+        let machine = Facts.process(41, FindingRules.virtualMachineName, age: 9000, memory: 3 * Facts.gigabyte)
+        let session = Facts.process(42, "claude", parent: 40, age: 9000)
+        let details = FakeDetails(apps: [41: 40, 42: 40], machineRunners: [app.path!], kinds: ["/Applications/Claude.app": .developerTool])
+        for found in [findings([app, machine], details: details, busy: [40]), findings([app, machine, session], details: details)] {
+            let finding = try #require(found.first)
+            #expect(found.count == 1 && finding.key == "vm-claude" && finding.notable && finding.action == nil)
+            let text = SnapshotText.render(wake: "timer", input: FactInput(now: Facts.now), findings: found, uses: [], open: [], rules: [], journal: nil)
+            #expect(text.contains("virtual machine of Claude") && text.contains("Claude is in use, so there is no button.") && !text.contains("button: "))
+        }
+    }
+
+    @Test func dockerIdleAsAWholeIsQuit() {
+        let backend = "/Applications/Docker.app/Contents/MacOS/com.docker.backend"
+        let app = Facts.process(40, "Docker", age: 9000, path: "/Applications/Docker.app/Contents/MacOS/Docker")
+        let helper = Facts.process(42, "com.docker.backend", parent: 40, age: 9000, memory: 400 << 20, path: backend)
+        let machine = Facts.process(41, FindingRules.virtualMachineName, age: 9000, memory: 12 * Facts.gigabyte)
+        let details = FakeDetails(apps: [41: 40, 42: 40], machineRunners: [backend], kinds: ["/Applications/Docker.app": .developerTool])
+        #expect(findings([app, helper, machine], details: details).map(\.action?.title) == ["Quit Docker", "Quit Docker"])
+        #expect(findings([app, helper, machine], details: details, busy: [42]).map(\.action) == [nil])
+    }
+
+    @Test func anInfoPlistTellsATerminalOrAnIDE() {
+        func kind(_ category: String?, _ types: [[String: Any]] = []) -> AppKind {
+            var info: [String: Any] = ["CFBundleDocumentTypes": types]
+            info["LSApplicationCategoryType"] = category
+            return AppKind(info: info)
+        }
+        // Terminal, Ghostty; Xcode; VS Code, Zed.
+        #expect(kind("public.app-category.utilities", [["CFBundleTypeRole": "Shell", "LSItemContentTypes": ["public.unix-executable"]]]) == .terminalOrEditor)
+        #expect(kind(nil, [["CFBundleTypeRole": "Editor", "LSItemContentTypes": ["public.source-code"]]]) == .terminalOrEditor)
+        #expect(kind(nil, [["CFBundleTypeRole": "Editor", "CFBundleTypeExtensions": ["c", "h"]]]) == .terminalOrEditor)
+        // Android Studio, Docker.
+        #expect(kind("public.app-category.developer-tools") == .developerTool)
+        // Calibre, Excel, Discord.
+        #expect(kind(nil, [["CFBundleTypeRole": "Viewer", "CFBundleTypeExtensions": ["rb"]]]) == .other)
+        #expect(kind("public.app-category.productivity", [["CFBundleTypeRole": "Editor", "LSItemContentTypes": ["public.text"]]]) == .other)
+        #expect(kind("public.app-category.social-networking") == .other)
     }
 
     @Test func aLongCommandLineIsReadInTime() {

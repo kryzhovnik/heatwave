@@ -24,7 +24,7 @@ Act on a finding only when all of these hold:
 Then choose by owner:
 
 - **A live session owns it:** ask that session.
-- **No live session owns it, or the owner is unknown:** tell the user. The finding gives the `button` the user will see: propose that action on that thing, and no other.
+- **No live session owns it, or the owner is unknown:** tell the user. The finding gives the `button` the user will see: propose that action on that thing, and no other. Without a `button` the app around it is in use: say what holds the memory, and propose neither a button nor to quit the app.
 - **The owner waits for its user:** tell the user. That session is not stuck.
 
 If many findings appear together, look for one cause and act on that.

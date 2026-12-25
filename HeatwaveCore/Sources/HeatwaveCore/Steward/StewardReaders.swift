@@ -17,8 +17,35 @@ public protocol ProcessDetailReader: Sendable {
     /// is the terminal, so alone it does not tell whose process it is.
     func responsible(pid: Int32) -> Int32?
     func mainExecutable(ofApp bundle: String) -> String?
+    func kind(ofApp bundle: String) -> AppKind
     /// macOS lets only a program with the virtualization entitlement start a machine.
     func canRunVirtualMachines(executable: String) -> Bool
+}
+
+public enum AppKind: Sendable, Equatable {
+    case terminalOrEditor
+    /// Many terminals and IDEs declare no more than this category, and so does Docker.
+    case developerTool
+    case other
+
+    private static let sourceCode: Set<String> = ["public.source-code", "public.shell-script", "public.swift-source", "public.c-source"]
+    private static let sourceExtensions: Set<String> = ["c", "py", "rb", "sh", "swift", "js"]
+
+    public init(info: [String: Any]) {
+        let types = info["CFBundleDocumentTypes"] as? [[String: Any]] ?? []
+        let isTerminalOrEditor = types.contains { type in
+            switch type["CFBundleTypeRole"] as? String {
+            case "Shell": true
+            case "Editor":
+                !Self.sourceCode.isDisjoint(with: type["LSItemContentTypes"] as? [String] ?? [])
+                    || !Self.sourceExtensions.isDisjoint(with: type["CFBundleTypeExtensions"] as? [String] ?? [])
+            default: false
+            }
+        }
+        self = if isTerminalOrEditor { .terminalOrEditor }
+            else if info["LSApplicationCategoryType"] as? String == "public.app-category.developer-tools" { .developerTool }
+            else { .other }
+    }
 }
 
 public protocol ClaudeSessionReader: Sendable {

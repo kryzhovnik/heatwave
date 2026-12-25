@@ -42,6 +42,7 @@ struct FakeDetails: ProcessDetailReader {
     var ports: [Int32: [Int]] = [:]
     var apps: [Int32: Int32] = [:]
     var machineRunners: Set<String> = []
+    var kinds: [String: AppKind] = [:]
 
     func parent(pid: Int32) -> Int32? { parents[pid] }
     func name(pid: Int32) -> String? { names[pid] }
@@ -53,6 +54,7 @@ struct FakeDetails: ProcessDetailReader {
     func mainExecutable(ofApp bundle: String) -> String? {
         "\(bundle)/Contents/MacOS/\((bundle as NSString).lastPathComponent.replacingOccurrences(of: ".app", with: ""))"
     }
+    func kind(ofApp bundle: String) -> AppKind { kinds[bundle] ?? .other }
     func canRunVirtualMachines(executable: String) -> Bool { machineRunners.contains(executable) }
 }
 
@@ -299,7 +301,7 @@ struct FakeGit: GitReader {
         let app = Facts.process(40, "Docker", age: 9000, path: "/Applications/Docker.app/Contents/MacOS/Docker")
         let machine = Facts.process(41, FindingRules.virtualMachineName, age: 9000, memory: 12 * Facts.gigabyte)
         var facts = input([app, machine])
-        facts.details[machine.identity] = ProcessDetails(command: "vm", app: app)
+        facts.details[machine.identity] = ProcessDetails(command: "vm", app: RunningApp(process: app, parts: [app.identity, machine.identity]))
         let found = try #require(FindingRules.evaluate(facts, limits: limits).first)
         #expect(found.key == "vm-docker" && found.notable && found.owner == .none)
         #expect(found.action == .quit(app.identity, name: "Docker"))
