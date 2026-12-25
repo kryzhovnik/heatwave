@@ -86,7 +86,10 @@ public enum OutcomeRules {
             }
         case let .jointRun(first, second):
             let left = [first, second].filter { !input.has($0) && !decision.ranAlone.contains($0) }
-            if left.count == 1 { return released("one run did the work of both") }
+            if left.count == 1 {
+                if decision.replied != nil { return released("one run did the work of both") }
+                if questionIsOver { return (.unclear, "one of the two runs is gone, but nobody answered") }
+            }
             return isLate ? (.unclear, "no joint run was seen") : nil
         case nil:
             return isLate ? (.unclear, "nothing to measure") : nil
