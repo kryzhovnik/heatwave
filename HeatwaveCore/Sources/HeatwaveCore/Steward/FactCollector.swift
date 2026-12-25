@@ -4,20 +4,20 @@ import Foundation
 public struct FactReaders: Sendable {
     public var details: any ProcessDetailReader
     public var sessions: any ClaudeSessionReader
-    public var memory: any MemoryPressureReader
+    public var machine: any MachineReader
     public var queue: any HeavyQueueReader
     public var git: any GitReader
 
     public init(
         details: any ProcessDetailReader = SystemProcessDetailReader(),
         sessions: any ClaudeSessionReader = SystemClaudeSessionReader(),
-        memory: any MemoryPressureReader = SystemMemoryPressureReader(),
+        machine: any MachineReader = SystemMachineReader(),
         queue: any HeavyQueueReader = SystemHeavyQueueReader(),
         git: any GitReader = SystemGitReader()
     ) {
         self.details = details
         self.sessions = sessions
-        self.memory = memory
+        self.machine = machine
         self.queue = queue
         self.git = git
     }
@@ -100,8 +100,9 @@ public struct FactCollector: Sendable {
             sessions.update(read) { [owners] in owners.identity(pid: $0) }
         }
         var input = FactInput(now: snapshot.date)
-        input.pressure = readers.memory.pressure()
-        input.swap = readers.memory.swap()
+        input.pressure = readers.machine.pressure()
+        input.swap = readers.machine.swap()
+        input.bootDate = readers.machine.bootDate()
         input.thermal = snapshot.thermal
         input.userID = userID
         input.processes = snapshot.processes

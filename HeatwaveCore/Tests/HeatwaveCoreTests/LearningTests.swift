@@ -26,8 +26,8 @@ import Testing
         """#)
         #expect(rules.timings["young_minutes"]?.value == 25 && rules.lessons.map(\.id) == ["r1"])
         #expect(rules.scenarios.isEmpty && rules.pending.map(\.id) == ["r2"])
-        #expect(rules.apply(to: FindingLimits(config)).youngMinutes == 25)
-        #expect(rules.apply(to: FindingLimits(config)).idleMinutes == config.idleMinutes)
+        #expect(rules.apply(to: config).youngMinutes == 25)
+        #expect(rules.apply(to: config).idleMinutes == config.idleMinutes)
     }
 
     @Test func whatIsNotSupportedOrOutOfBoundsIsIgnored() throws {
@@ -54,12 +54,12 @@ import Testing
     @Test func theLearnedPartStandsInsideTheFixedOne() throws {
         let shipped = try StewardResources.instructions()
         #expect(shipped.contains(LearnedRules.marker))
-        #expect(!LearnedRules().instructions(shipped: shipped).contains(LearnedRules.marker))
+        #expect(!LearnedRules().instructions(shipped: shipped, config: config).contains(LearnedRules.marker))
         var rules = LearnedRules()
         rules.timings["young_minutes"] = .init(value: 25, cases: [])
         rules.lessons = [.init(id: "r1", text: "A lesson.", cases: [])]
-        let text = rules.instructions(shipped: shipped)
-        #expect(text.contains("younger than: 25 minutes") && text.contains("- A lesson."))
+        let text = rules.instructions(shipped: shipped, config: config)
+        #expect(text.contains("- A lesson."))
         // Everything the learning may not touch is still there, word for word.
         for heading in ["## What to trust", "## Write to a session", "## Tell the user", "## Answer"] {
             func section(_ text: String) -> Substring? {
@@ -139,6 +139,7 @@ import Testing
         #expect(harness.outbox.state?.canGeneralize == false && harness.outbox.state?.newUseCases == 0)
 
         await harness.steward.accept(rule: "r2")
+        await harness.settle { harness.outbox.state?.isLearning == false }
         #expect(harness.outbox.state?.learned.map(\.id) == ["r1", "r2"] && harness.outbox.state?.pending.isEmpty == true)
         await harness.steward.remove(rule: "r1")
         #expect(harness.outbox.state?.learned.map(\.id) == ["r2"])
@@ -155,6 +156,7 @@ import Testing
         #expect(harness.outbox.state?.learned.isEmpty == true)
         #expect(harness.outbox.state?.learningNote?.contains("a case failed") == true)
         await harness.steward.accept(rule: "r2")
+        await harness.settle { harness.outbox.state?.isLearning == false }
         #expect(harness.outbox.state?.learned.isEmpty == true && harness.outbox.state?.pending.count == 1)
     }
 

@@ -9,7 +9,7 @@ import Testing
 
     func collector(_ details: FakeDetails, sessions: [ClaudeSession]? = []) -> FactCollector {
         let fake = FakeReaders(list: sessions)
-        return FactCollector(readers: FactReaders(details: details, sessions: fake, memory: fake, queue: fake, git: FakeGit()))
+        return FactCollector(readers: FactReaders(details: details, sessions: fake, machine: fake, queue: fake, git: FakeGit()))
     }
 
     func findings(_ processes: [ProcessSample], details: FakeDetails, sessions: [ClaudeSession]? = [], awake hours: Double = 13, asleep: Double = 0) -> [Finding] {

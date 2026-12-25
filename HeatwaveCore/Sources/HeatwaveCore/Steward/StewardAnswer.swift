@@ -67,15 +67,19 @@ public struct StewardAnswer: Codable, Sendable, Equatable {
     static let noticeLimit = 400
     static let journalLimit = 10
 
-    /// The whole text must be the object; a Markdown fence around it is allowed.
-    public static func parse(_ text: String) throws(Malformed) -> StewardAnswer {
+    static func decode<Value: Decodable>(_ type: Value.Type, from text: String) throws -> Value {
         var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if body.hasPrefix("```"), body.hasSuffix("```"), let line = body.firstIndex(of: "\n") {
-            body = String(body[body.index(after: line)...].dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+            body = String(body[body.index(after: line)...].dropLast(3))
         }
+        return try JSONDecoder().decode(type, from: Data(body.utf8))
+    }
+
+    /// The whole text must be the object; a Markdown fence around it is allowed.
+    public static func parse(_ text: String) throws(Malformed) -> StewardAnswer {
         let answer: StewardAnswer
         do {
-            answer = try JSONDecoder().decode(StewardAnswer.self, from: Data(body.utf8))
+            answer = try decode(StewardAnswer.self, from: text)
         } catch {
             throw Malformed("the answer is not the expected JSON object")
         }
@@ -168,9 +172,11 @@ public enum StewardEvent: Sendable, Equatable {
                     body: origin["body"] as? String ?? ""
                 )
             }
+            let subtype = object["subtype"] as? String ?? ""
+            let isError = object["is_error"] as? Bool ?? (subtype != "success")
             return [.result(Result(
-                text: object["result"] as? String ?? "",
-                isError: object["is_error"] as? Bool ?? (object["subtype"] as? String != "success"),
+                // An error such as `error_max_budget_usd` has no text of its own.
+                text: object["result"] as? String ?? (isError ? "Claude Code reported \(subtype)" : ""), isError: isError,
                 contextTokens: keys.reduce(0) { $0 + (last[$1] as? Int ?? 0) },
                 costUSD: object["total_cost_usd"] as? Double ?? 0, peer: peer
             ))]

@@ -111,7 +111,7 @@ import Testing
         #expect(engine.step(at(16, slept: 3000 + 3700), config: config) == [.stop, .launch])
     }
 
-    @Test func failuresBackOffAndAGoodTurnResets() {
+    @Test func failuresBackOffUntilASessionWorksForAWhile() {
         var engine = running()
         engine.failed(at: 100, config: config)
         #expect(engine.phase == .waiting(until: 130))
@@ -123,6 +123,8 @@ import Testing
         #expect(engine.phase == .waiting(until: 1800))
         #expect(engine.step(at(1801), config: config) == [.launch])
         engine.turnEnded(own: true, contextTokens: 1, time: 1810, config: config)
+        #expect(engine.failures > 0)
+        engine.turnEnded(own: true, contextTokens: 1, time: 1801 + 600, config: config)
         #expect(engine.failures == 0)
     }
 
@@ -136,29 +138,53 @@ import Testing
         #expect(!engine.isRunning)
     }
 
-    @Test func offStopsTheSession() {
+    @Test func aPausedSessionStartsAgainOnTheNextStep() {
         var engine = running()
-        var off = at(20)
-        off.enabled = false
-        #expect(engine.step(off, config: config) == [.stop])
-        #expect(engine.step(off, config: config) == [])
+        engine.pause()
+        #expect(!engine.isRunning)
+        #expect(engine.step(at(20), config: config) == [.launch])
     }
 
-    @Test func aFindingWakesOnceAndAgainWhenItGetsCritical() {
+    @Test func aWrongSessionRestartsAtOnceAndAnOldOneWhenQuiet() {
+        var engine = running()
+        var now = at(20)
+        now.openQuestion = true
+        now.restart = .whenQuiet
+        #expect(engine.step(now, config: config) == [])
+        now.restart = .now
+        #expect(engine.step(now, config: config) == [.stop, .launch])
+        engine.failed(at: 21, config: config)
+        now.time = 22
+        #expect(engine.step(now, config: config) == [.launch])
+    }
+
+    @Test func aFindingWakesOnceForAsLongAsItsTargetExists() {
         var policy = WakePolicy()
-        let finding = Finding(key: "a", subject: "a", kind: .unused, text: "", owner: .none, notable: true)
-        #expect(policy.new([finding], pressure: .warning, closed: ["a"]).isEmpty)
-        #expect(policy.new([finding], pressure: .warning, closed: []).count == 1)
-        #expect(policy.new([finding], pressure: .warning, closed: []).isEmpty)
-        #expect(policy.new([finding], pressure: .critical, closed: []).count == 1)
-        #expect(policy.new([finding], pressure: .critical, closed: []).isEmpty)
-        #expect(policy.new([], pressure: .normal, closed: []).isEmpty)
-        #expect(policy.new([finding], pressure: .normal, closed: []).count == 1)
+        let process = Facts.process(20, "node")
+        var input = FactInput(now: Facts.now)
+        func new(_ pressure: MemoryPressure, notable: Bool = true, minutes: Double = 0, closed: Bool = false, process: ProcessSample) -> Int {
+            let finding = Finding(key: "a", subject: "a", kind: .unused, text: "", owner: .none, target: .process(process.identity), notable: notable)
+            input.pressure = pressure
+            input.now = Facts.now.addingTimeInterval(minutes * 60)
+            input.processes = [process]
+            policy.update(input, findings: [finding], reopenMinutes: 60)
+            return policy.new([finding], isClosed: { _ in closed }).count
+        }
+        #expect(new(.warning, closed: true, process: process) == 0)
+        #expect(new(.warning, process: process) == 1)
+        #expect(new(.normal, notable: false, process: process) == 0)
+        #expect(new(.warning, process: process) == 0)
+        #expect(new(.critical, minutes: 5, process: process) == 1)
+        #expect(new(.warning, minutes: 6, process: process) == 0)
+        #expect(new(.critical, minutes: 7, process: process) == 0)
+        #expect(new(.warning, minutes: 8, process: process) == 0)
+        #expect(new(.critical, minutes: 70, process: process) == 1)
+        #expect(new(.critical, minutes: 71, process: Facts.process(20, "node", age: 1)) == 1)
     }
 
     @Test func theSessionGetsTwoToolsAndADryRunNone() {
         func tools(_ dryRun: Bool) -> String {
-            let launch = StewardLaunch.session(executable: "/c", model: "m", instructions: "/i", dryRun: dryRun, directory: "/")
+            let launch = StewardLaunch.session(executable: "/c", model: "m", instructions: "/i", dryRun: dryRun, budgetUSD: 1, directory: "/")
             return launch.arguments[launch.arguments.firstIndex(of: "--tools")! + 1]
         }
         #expect(tools(false) == "ListAgents,SendMessage")
@@ -247,8 +273,12 @@ final class FakeTransport: StewardTransport {
 final class FakeRunner: StewardRunner {
     private let state = Mutex<(started: [(StewardLaunch, FakeTransport)], asked: [String])>(([], []))
     let reply: @Sendable (StewardLaunch, String) throws -> String
+    let costUSD: Double
 
-    init(reply: @escaping @Sendable (StewardLaunch, String) throws -> String = { _, _ in "" }) { self.reply = reply }
+    init(costUSD: Double = 0.05, reply: @escaping @Sendable (StewardLaunch, String) throws -> String = { _, _ in "" }) {
+        self.costUSD = costUSD
+        self.reply = reply
+    }
     var sessions: [FakeTransport] { state.withLock { $0.started.map(\.1) } }
     var launches: [StewardLaunch] { state.withLock { $0.started.map(\.0) } }
     var asked: [String] { state.withLock { $0.asked } }
@@ -261,16 +291,17 @@ final class FakeRunner: StewardRunner {
 
     func ask(_ launch: StewardLaunch, text: String, timeout: Double) async throws -> (text: String, costUSD: Double) {
         state.withLock { $0.asked.append(text) }
-        return (try reply(launch, text), 0.5)
+        return (try reply(launch, text), costUSD)
     }
 }
 
-struct FakeReaders: ClaudeSessionReader, MemoryPressureReader, HeavyQueueReader {
+struct FakeReaders: ClaudeSessionReader, MachineReader, HeavyQueueReader {
     var list: [ClaudeSession]? = []
     var calls = Counter()
     func sessions(claudePath: String?) -> [ClaudeSession]? { calls.add(); return list }
     func pressure() -> MemoryPressure? { calls.add(); return .warning }
     func swap() -> SwapUse? { nil }
+    func bootDate() -> Date? { nil }
     func status(pool: String) -> String? { calls.add(); return nil }
     func log() -> String? { nil }
 }
@@ -293,7 +324,6 @@ final class Harness: Sendable {
     let directory = FileManager.default.temporaryDirectory.appending(path: "steward-\(UUID().uuidString)")
     let runner: FakeRunner
     let calls = Counter()
-    let outputs = Mutex<[StewardOutput]>([])
     let steward: Steward
     let claude = Facts.process(10, "claude", age: 600)
     let server = Facts.process(20, "node", parent: 10, age: 60, memory: 900 << 20)
@@ -301,7 +331,7 @@ final class Harness: Sendable {
     init(runner: FakeRunner = FakeRunner()) {
         self.runner = runner
         let fake = FakeReaders(list: [Facts.session(11, "Chat")], calls: calls)
-        let readers = FactReaders(details: FakeDetails(), sessions: fake, memory: fake, queue: fake, git: FakeGit())
+        let readers = FactReaders(details: FakeDetails(), sessions: fake, machine: fake, queue: fake, git: FakeGit())
         let box = Outbox()
         let starts = calls
         steward = Steward(directory: directory, readers: readers, runner: runner, logSource: { FakeLog(starts: starts) }, userID: Facts.user) { box.add($0) }
@@ -342,6 +372,7 @@ final class Harness: Sendable {
         return session
     }
 
+    var journal: [String] { StewardStore(directory: directory).lines(StewardStore.JournalLine.self, "journal.jsonl").map(\.text) }
     var decisions: [StewardDecision] { StewardStore(directory: directory).read([StewardDecision].self, "decisions.json") ?? [] }
     deinit { try? FileManager.default.removeItem(at: directory) }
 }
@@ -430,15 +461,19 @@ let quiet = #"{"asks": [], "notify": null, "journal": []}"#
         #expect(harness.outbox.notices.count == 1)
     }
 
-    @Test func aMessageMustBeListedAndAReplyIsRecorded() async {
+    @Test func aMessageMustBeListed() async {
         let harness = Harness()
-        let send = StewardEvent.send(id: "t", to: "Chat", text: "?")
-        let session = await harness.begin(quiet, sends: [send])
-        await harness.settle { harness.outbox.state?.problem == "it sent 1 messages but listed 0" }
-        await harness.tick(700)
-        session.emit(send, .toolResult(id: "t", failed: false), .result(.init(
-            text: #"{"asks": [{"key": "left-20", "to": "Chat", "text": "?"}], "notify": null, "journal": []}"#
-        )))
+        _ = await harness.begin(quiet, sends: [.send(id: "t", to: "Chat", text: "?"), .toolResult(id: "t", failed: false)])
+        await harness.settle { harness.outbox.state?.problem == "it wrote to \"Chat\" without listing it" }
+        #expect(harness.decisions.map(\.key) == ["message"])
+    }
+
+    @Test func aReplyIsRecorded() async {
+        let harness = Harness()
+        let session = await harness.begin(
+            #"{"asks": [{"key": "left-20", "to": "Chat", "text": "?"}], "notify": null, "journal": []}"#,
+            sends: [.send(id: "t", to: "Chat", text: "?"), .toolResult(id: "t", failed: false)]
+        )
         await harness.settle { harness.decisions.count == 1 }
         #expect(harness.outbox.state?.problem == nil)
         #expect(harness.outbox.state?.questions == ["left-20: Chat"])

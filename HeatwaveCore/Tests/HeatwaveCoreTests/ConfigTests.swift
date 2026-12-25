@@ -34,6 +34,12 @@ import Testing
         #expect(throws: ConfigError.self) { try Config.parse("{ steward: { timing_bounds: { tools: [1, 2] } } }") }
     }
 
+    @Test func countsAreWholeNumbers() {
+        #expect(throws: ConfigError(problems: ["steward.generalize_min_cases must be a whole number, got 2.5"])) {
+            try Config.parse("{ steward: { generalize_min_cases: 2.5 } }")
+        }
+    }
+
     @Test func unknownKeysAreIgnored() throws {
         let config = try Config.parse("""
         { colour: "red", heavy: { cpu_percent: 90, flavour: 1 } }

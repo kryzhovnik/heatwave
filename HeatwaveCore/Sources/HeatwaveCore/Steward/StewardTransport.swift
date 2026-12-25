@@ -13,11 +13,11 @@ public struct StewardLaunch: Sendable, Equatable {
 
     /// The long-lived session.
     public static func session(
-        executable: String, model: String, instructions: String, dryRun: Bool, directory: String
+        executable: String, model: String, instructions: String, dryRun: Bool, budgetUSD: Double, directory: String
     ) -> StewardLaunch {
         StewardLaunch(
             executable: executable,
-            arguments: ["-p", "--name", "steward", "--model", model] + common(instructions: instructions, tools: dryRun ? [] : tools) + [
+            arguments: ["-p", "--name", "steward", "--model", model] + common(instructions: instructions, tools: dryRun ? [] : tools, budgetUSD: budgetUSD) + [
                 "--permission-mode", "bypassPermissions",
                 "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             ],
@@ -26,18 +26,20 @@ public struct StewardLaunch: Sendable, Equatable {
     }
 
     /// One question without any tool: the case set and the generalization.
-    public static func question(executable: String, model: String, instructions: String, directory: String) -> StewardLaunch {
+    public static func question(executable: String, model: String, instructions: String, budgetUSD: Double, directory: String) -> StewardLaunch {
         StewardLaunch(
             executable: executable,
-            arguments: ["-p", "--model", model] + common(instructions: instructions, tools: []) + ["--output-format", "stream-json", "--verbose"],
+            arguments: ["-p", "--model", model] + common(instructions: instructions, tools: [], budgetUSD: budgetUSD) + ["--output-format", "stream-json", "--verbose"],
             environment: ProgramFinder.cleanEnvironment(), directory: directory
         )
     }
 
-    private static func common(instructions: String, tools: [String]) -> [String] {
+    /// The budget stops one runaway turn, which Heatwave sees only when it ends.
+    private static func common(instructions: String, tools: [String], budgetUSD: Double) -> [String] {
         [
             "--system-prompt-file", instructions, "--tools", tools.joined(separator: ","),
             "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
+            "--max-budget-usd", String(format: "%.2f", max(0.01, budgetUSD)),
         ]
     }
 }
@@ -79,12 +81,21 @@ public struct SystemStewardRunner: StewardRunner {
         defer { watchdog.cancel() }
         try process.sendRaw(Data(text.utf8))
         process.closeInput()
-        for await event in process.events {
-            guard case let .result(result) = event else { continue }
-            if result.isError { throw StewardFailure(result.text.isEmpty ? "Claude Code reported an error" : String(result.text.prefix(200))) }
-            return (result.text, result.costUSD)
+        return try await withTaskCancellationHandler {
+            for await event in process.events {
+                guard case let .result(result) = event else { continue }
+                if result.isError { throw StewardFailure(String(result.text.prefix(200))) }
+                return (result.text, result.costUSD)
+            }
+            try Task.checkCancellation()
+            throw Self.noAnswer(process)
+        } onCancel: {
+            process.stop()
         }
-        throw StewardFailure(process.errorText.isEmpty ? "no answer from Claude Code" : process.errorText)
+    }
+
+    private static func noAnswer(_ process: StewardProcess) -> StewardFailure {
+        StewardFailure(process.errorText.isEmpty ? "no answer from Claude Code" : process.errorText)
     }
 }
 

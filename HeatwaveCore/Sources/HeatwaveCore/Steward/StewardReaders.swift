@@ -26,9 +26,10 @@ public protocol ClaudeSessionReader: Sendable {
     func sessions(claudePath: String?) -> [ClaudeSession]?
 }
 
-public protocol MemoryPressureReader: Sendable {
+public protocol MachineReader: Sendable {
     func pressure() -> MemoryPressure?
     func swap() -> SwapUse?
+    func bootDate() -> Date?
 }
 
 public protocol HeavyQueueReader: Sendable {

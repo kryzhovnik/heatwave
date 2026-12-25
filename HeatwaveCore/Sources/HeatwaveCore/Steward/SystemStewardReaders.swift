@@ -39,7 +39,7 @@ public struct SystemClaudeSessionReader: ClaudeSessionReader {
     }
 }
 
-public struct SystemMemoryPressureReader: MemoryPressureReader {
+public struct SystemMachineReader: MachineReader {
     public init() {}
 
     public func pressure() -> MemoryPressure? {
@@ -54,6 +54,13 @@ public struct SystemMemoryPressureReader: MemoryPressureReader {
         var size = MemoryLayout<xsw_usage>.size
         guard sysctlbyname("vm.swapusage", &usage, &size, nil, 0) == 0 else { return nil }
         return SwapUse(usedBytes: usage.xsu_used, totalBytes: usage.xsu_total)
+    }
+
+    public func bootDate() -> Date? {
+        var time = timeval()
+        var size = MemoryLayout<timeval>.size
+        guard sysctlbyname("kern.boottime", &time, &size, nil, 0) == 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(time.tv_sec))
     }
 }
 

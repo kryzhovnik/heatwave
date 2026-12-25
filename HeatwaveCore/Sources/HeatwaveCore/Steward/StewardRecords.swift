@@ -29,6 +29,10 @@ public struct StewardDecision: Codable, Sendable, Equatable, Identifiable {
     public var replied: Date?
     public var outcome: Outcome?
     public var reason: String?
+    /// The commands of a proposed joint run that ran on their own.
+    public var ranAlone: Set<ProcessIdentity> = []
+    /// The wake that led to it; nil when a message of a session did.
+    public var wakeID: String?
     /// The file of its use case, once written.
     public var useCase: String?
     public var useCaseDate: Date?
@@ -37,7 +41,7 @@ public struct StewardDecision: Codable, Sendable, Equatable, Identifiable {
 
     public init(
         id: String, date: Date, key: String, kind: Kind, to: String? = nil, text: String, finding: Finding?,
-        snapshot: String, outcome: Outcome? = nil, reason: String? = nil
+        snapshot: String, wakeID: String? = nil, outcome: Outcome? = nil, reason: String? = nil
     ) {
         self.id = id
         self.date = date
@@ -47,6 +51,7 @@ public struct StewardDecision: Codable, Sendable, Equatable, Identifiable {
         self.text = text
         self.finding = finding
         self.snapshot = snapshot
+        self.wakeID = wakeID
         self.outcome = outcome
         self.reason = reason
     }
@@ -58,31 +63,83 @@ public struct StewardDecision: Codable, Sendable, Equatable, Identifiable {
 }
 
 public enum OutcomeRules {
-    /// What the facts say about a decision without an outcome yet; nil: wait.
-    ///
-    /// The resource disappeared: `hit`. When the question's time is over and the owner
-    /// used the resource again, or answered and kept it: `false alarm`. Neither within
-    /// `outcomeHours`: `unclear`.
+    /// What the facts say about a decision without an outcome yet; nil: wait. What
+    /// Heatwave did not see happen in time is `unclear`, never a success.
     public static func outcome(
         _ decision: StewardDecision, input: FactInput, questionMinutes: Double, outcomeHours: Double
     ) -> (StewardDecision.Outcome, reason: String)? {
         guard decision.outcome == nil else { return nil }
+        if let boot = input.bootDate, boot > decision.date { return (.unclear, "the Mac restarted") }
         let age = input.now.timeIntervalSince(decision.date)
+        let isLate = age >= outcomeHours * 3600
+        let questionIsOver = age >= questionMinutes * 60
+        func released(_ reason: String) -> (StewardDecision.Outcome, reason: String) {
+            isLate ? (.unclear, "\(reason), but Heatwave does not know when") : (.hit, reason)
+        }
         switch decision.finding?.target {
         case let .process(identity):
-            if !input.processes.contains(where: { $0.identity == identity }) { return (.hit, "the process ended") }
+            if !input.has(identity) { return released("the process ended") }
         case let .simulator(device):
-            if !input.simulators.contains(where: { $0.launchd == device.launchd }) { return (.hit, "the simulator was shut down") }
-            if age >= questionMinutes * 60, let last = input.simulatorUses[device.udid]?.lastUse, last > decision.date {
+            if !input.has(.simulator(device)) { return released("the simulator was shut down") }
+            if questionIsOver, let last = input.simulatorUses[device.udid]?.lastUse, last > decision.date {
                 return (.falseAlarm, "the simulator was used again at \(FindingRules.clock(last, now: input.now))")
             }
-        case .jointRun, nil:
-            break
+        case let .jointRun(first, second):
+            let left = [first, second].filter { !input.has($0) && !decision.ranAlone.contains($0) }
+            if left.count == 1 { return released("one run did the work of both") }
+            return isLate ? (.unclear, "no joint run was seen") : nil
+        case nil:
+            return isLate ? (.unclear, "nothing to measure") : nil
         }
-        if age >= questionMinutes * 60, decision.kind == .ask, decision.replied != nil {
+        if questionIsOver, decision.kind == .ask, decision.replied != nil {
             return (.falseAlarm, "the owner answered and kept it")
         }
-        return age >= outcomeHours * 3600 ? (.unclear, "nothing changed in \(Int(outcomeHours)) h") : nil
+        return isLate ? (.unclear, "nothing changed in \(Int(outcomeHours)) h") : nil
+    }
+
+    /// Commands of a proposed joint run that hold a slot of the queue now.
+    static func runningAlone(_ decision: StewardDecision, input: FactInput) -> Set<ProcessIdentity> {
+        guard case let .jointRun(first, second) = decision.finding?.target else { return [] }
+        return Set([first, second]).intersection(input.queues.flatMap(\.running).compactMap(\.process))
+    }
+
+    /// The question that a message of a session answers. With several open ones only the
+    /// session knows which, so none is.
+    static func answered(_ decisions: [StewardDecision], by peer: StewardEvent.Peer) -> Int? {
+        let open = decisions.indices.filter { index in
+            let decision = decisions[index]
+            guard decision.kind == .ask, decision.outcome == nil else { return false }
+            if case let .session(session) = decision.finding?.owner, let pid = session.pid, pid == peer.pid { return true }
+            return decision.to == peer.name
+        }
+        return open.count == 1 ? open[0] : nil
+    }
+}
+
+/// How much the steward may do in an hour and spend in a day.
+public enum UsageLimits {
+    public struct Reached: Sendable, Equatable {
+        public var reason: String
+        public var until: Date
+    }
+
+    public static func reached(_ status: StewardStore.Status, config: Config.Steward, now: Date, calendar: Calendar = .current) -> Reached? {
+        func hourly(_ times: [Date], _ limit: Double, _ what: String) -> Reached? {
+            let recent = times.filter { now.timeIntervalSince($0) < 3600 }.sorted()
+            guard recent.count >= Int(limit) else { return nil }
+            return Reached(
+                reason: "\(recent.count) \(what) in an hour, the limit is \(Int(limit))",
+                until: recent[recent.count - Int(limit)].addingTimeInterval(3600)
+            )
+        }
+        if status.cost(on: now, calendar) >= config.dailyCostLimitUSD {
+            return Reached(
+                reason: String(format: "$%.2f spent today, the limit is $%.2f", status.cost(on: now, calendar), config.dailyCostLimitUSD),
+                until: calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
+            )
+        }
+        return hourly(status.messages, config.maxMessagesPerHour, "messages to sessions")
+            ?? hourly(status.peerTurns, config.maxPeerTurnsPerHour, "turns started by sessions")
     }
 }
 
@@ -172,7 +229,25 @@ public struct StewardStore: Sendable {
         public var learningNote: String?
         /// The user was told about a period with too few use cases.
         public var tooFewTold: Date?
+        /// Messages to sessions, and turns their messages started, in the last hour.
+        public var messages: [Date] = []
+        public var peerTurns: [Date] = []
+        /// When critical pressure last reopened settled findings.
+        public var keysReopened: Date?
         public init() {}
+
+        public func cost(on date: Date, _ calendar: Calendar = .current) -> Double {
+            costByDay[StewardStore.day(date, calendar)] ?? 0
+        }
+
+        public mutating func spend(_ cost: Double, on date: Date, _ calendar: Calendar = .current) {
+            costByDay[StewardStore.day(date, calendar), default: 0] += cost
+        }
+
+        mutating func count(_ path: WritableKeyPath<Status, [Date]>, _ date: Date) {
+            self[keyPath: path].removeAll { date.timeIntervalSince($0) >= 3600 }
+            self[keyPath: path].append(date)
+        }
     }
 
     private static let encoder: JSONEncoder = {
@@ -252,7 +327,9 @@ public struct StewardStore: Sendable {
         try write(rules, "rules/\(String(format: "%04d", rules.version)).json")
     }
 
-    public static func day(_ date: Date) -> String {
-        date.formatted(.iso8601.year().month().day())
+    /// The day of the user, not of UTC.
+    static func day(_ date: Date, _ calendar: Calendar) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year!, parts.month!, parts.day!)
     }
 }

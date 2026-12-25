@@ -45,19 +45,27 @@ func runStewardCases() async -> Never {
     let arguments = CommandLine.arguments
     let index = arguments.firstIndex(of: "--steward-cases")!
     let model = index + 1 < arguments.count ? arguments[index + 1] : Config.default.steward.model
-    guard let claude = ProgramFinder.find("claude") else { fail("claude was not found") }
     let directory = FileManager.default.temporaryDirectory.appending(path: "steward-cases-\(getpid())")
     do {
         try FileManager.default.createDirectory(at: directory.appending(path: "work"), withIntermediateDirectories: true)
         let instructions = directory.appending(path: "instructions.md")
-        try LearnedRules().instructions(shipped: StewardResources.instructions()).write(to: instructions, atomically: true, encoding: .utf8)
-        let result = await StewardCase.check(
-            try StewardResources.cases(), instructions: instructions.path, model: model, executable: claude,
-            directory: directory.appending(path: "work").path, runner: SystemStewardRunner(), timeout: 180
-        ) { name, failure in print("\(failure == nil ? "ok  " : "FAIL") \(name)\(failure.map { ": \($0)" } ?? "")") }
+        let config = Config.default.steward
+        try LearnedRules().instructions(shipped: StewardResources.instructions(), config: config).write(to: instructions, atomically: true, encoding: .utf8)
+        let launch = StewardLaunch.question(
+            executable: try ProgramFinder.claude(nil), model: model, instructions: instructions.path, budgetUSD: 0.5,
+            directory: directory.appending(path: "work").path
+        )
+        var cost = 0.0
+        let failures = try await StewardCase.check(try StewardResources.cases()) { name, failure in
+            print("\(failure == nil ? "ok  " : "FAIL") \(name)\(failure.map { ": \($0)" } ?? "")")
+        } ask: { snapshot in
+            let answer = try await SystemStewardRunner().ask(launch, text: snapshot, timeout: config.turnTimeoutSeconds)
+            cost += answer.costUSD
+            return answer.text
+        }
         try? FileManager.default.removeItem(at: directory)
-        print(String(format: "%d failed, $%.3f", result.failures.count, result.costUSD))
-        exit(result.failures.isEmpty ? 0 : 1)
+        print(String(format: "%d failed, $%.3f", failures.count, cost))
+        exit(failures.isEmpty ? 0 : 1)
     } catch {
         fail("\(error)")
     }

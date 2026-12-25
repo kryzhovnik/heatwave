@@ -6,6 +6,8 @@ public struct StewardState: Sendable, Equatable {
         case off, starting, idle, thinking
         /// After a failure, until this time.
         case waiting(until: Date)
+        /// At a limit, until this time.
+        case paused(until: Date)
     }
 
     public var activity: Activity = .off
@@ -26,6 +28,7 @@ public struct StewardState: Sendable, Equatable {
     public var canGeneralize = false
     public var isLearning = false
     public var learningNote: String?
+    public var tooFewCases: String?
     public var pending: [LearnedRules.Rule] = []
     /// Lessons, accepted scenarios and timings.
     public var learned: [LearnedRules.Rule] = []
@@ -39,6 +42,7 @@ public struct StewardState: Sendable, Equatable {
 /// A notification with the steward's text.
 public struct StewardNotice: Sendable, Equatable {
     public static let prefix = "steward:"
+    static let tooFewCases = prefix + "few-cases"
     public static let leaveAloneIdentifier = "leave-alone"
 
     /// `steward:<decision id>`; the plain prefix for a notice of Heatwave itself.

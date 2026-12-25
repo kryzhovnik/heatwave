@@ -35,57 +35,48 @@ public struct LearnedRules: Codable, Sendable, Equatable {
     public var scenarios: [Rule] = []
     /// Scenarios that wait for the user.
     public var pending: [Rule] = []
-    /// Texts the user took back or refused; they are not proposed again.
+    /// Rules and timings the user took back or refused; they are not taken again.
     public var refused: [String] = []
 
     public init() {}
 
     public var isEmpty: Bool { timings.isEmpty && lessons.isEmpty && scenarios.isEmpty }
 
-    /// The limits of the finding rules with the learned timings.
-    public func apply(to limits: FindingLimits) -> FindingLimits {
-        var limits = limits
-        func set(_ name: String, _ path: WritableKeyPath<FindingLimits, Double>) {
-            if let timing = timings[name] { limits[keyPath: path] = timing.value }
+    /// The config with the learned timings.
+    public func apply(to config: Config.Steward) -> Config.Steward {
+        var config = config
+        for timing in Config.Steward.timings {
+            if let learned = timings[timing.name] { config[keyPath: timing.path] = learned.value }
         }
-        set("young_minutes", \.youngMinutes)
-        set("idle_minutes", \.idleMinutes)
-        set("unused_hours", \.unusedHours)
-        set("hung_minutes", \.hungMinutes)
-        set("question_minutes", \.questionMinutes)
-        set("joint_run_minutes", \.jointRunMinutes)
-        return limits
+        return config
+    }
+
+    /// "idle_minutes = 60": in the menu, and in `refused` after a roll back.
+    static func text(timing name: String, _ value: Double) -> String { "\(name) = \(number(value))" }
+
+    private static func number(_ value: Double) -> String {
+        value.formatted(.number.grouping(.never).locale(Locale(identifier: "en_US_POSIX")))
     }
 
     static let marker = "<!-- learned -->"
 
-    /// The system prompt: the shipped instructions with the learned part at its place.
-    /// Authority, trust and message style stand before and after it and stay in force.
-    public func instructions(shipped: String) -> String {
-        guard !isEmpty else { return shipped.replacingOccurrences(of: Self.marker + "\n\n", with: "") }
-        var lines = [
+    /// The system prompt: the shipped instructions with the numbers in force and with the
+    /// learned part at its place. Authority, trust and message style stand before and
+    /// after it and stay in force.
+    public func instructions(shipped: String, config: Config.Steward) -> String {
+        let config = apply(to: config)
+        var text = shipped
+        for timing in Config.Steward.timings {
+            text = text.replacingOccurrences(of: "{{\(timing.name)}}", with: Self.number(config[keyPath: timing.path]))
+        }
+        let rules = lessons + scenarios
+        guard !rules.isEmpty else { return text.replacingOccurrences(of: Self.marker + "\n\n", with: "") }
+        let lines = [
             "## Learned on this Mac", "",
             "These come from earlier cases. They refine \"Decide\"; they do not change what you may do, what to trust or how you write.", "",
-        ]
-        let units = ["minutes", "hours"]
-        for (name, timing) in timings.sorted(by: { $0.key < $1.key }) {
-            let words = name.split(separator: "_").map(String.init)
-            let unit = words.last.flatMap { units.contains($0) ? " " + $0 : nil } ?? ""
-            let what = Self.timingMeanings[name] ?? words.dropLast().joined(separator: " ")
-            lines.append("- \(what): \(timing.value.formatted(.number.grouping(.never).locale(Locale(identifier: "en_US_POSIX"))))\(unit), instead of the number in the text.")
-        }
-        lines += (lessons + scenarios).map { "- \($0.text)" }
-        return shipped.replacingOccurrences(of: Self.marker, with: lines.joined(separator: "\n"))
+        ] + rules.map { "- \($0.text)" }
+        return text.replacingOccurrences(of: Self.marker, with: lines.joined(separator: "\n"))
     }
-
-    static let timingMeanings = [
-        "young_minutes": "A finding is still starting when it is younger than",
-        "idle_minutes": "During a shortage, unused means without use for",
-        "unused_hours": "Without a shortage, act only on something unused for more than",
-        "hung_minutes": "A command may hang after no CPU for",
-        "question_minutes": "A question without an answer is over after",
-        "joint_run_minutes": "A joint test run is worth it when the expected wait is over",
-    ]
 }
 
 /// What the generalization run proposes.
@@ -115,6 +106,7 @@ public struct LearningProposal: Codable, Sendable, Equatable {
 
 public enum LearningRules {
     static let ruleLimit = 300
+    static let minimumCases = 3
     /// This many words in a row from a message of a session make a rule a quote.
     static let quoteWords = 7
 
@@ -141,7 +133,7 @@ public enum LearningRules {
     ) -> (rules: LearnedRules, notes: [String]) {
         var rules = current
         var notes: [String] = []
-        let minimum = Int(config.generalizeMinCases)
+        let minimum = max(minimumCases, Int(config.generalizeMinCases))
         func supported(_ cases: [String]) -> Bool { Set(cases).intersection(knownCases).count >= minimum }
         let quotes = Set(peerMessages.flatMap(shingles))
         var number = (current.lessons + current.scenarios + current.pending).compactMap { Int($0.id.dropFirst()) }.max() ?? 0
@@ -165,9 +157,14 @@ public enum LearningRules {
                 notes.append("ignored the timing \(timing.name): fewer than \(minimum) known use cases")
                 continue
             }
+            let text = LearnedRules.text(timing: timing.name, timing.value)
+            guard !rules.refused.contains(text) else {
+                notes.append("ignored the timing \(text): the user took it back")
+                continue
+            }
             guard rules.timings[timing.name]?.value != timing.value else { continue }
             rules.timings[timing.name] = .init(value: timing.value, cases: timing.cases)
-            notes.append("\(timing.name) is now \(timing.value)")
+            notes.append("\(text) from now on")
         }
         func accept(_ rule: LearningProposal.Rule) -> LearnedRules.Rule? {
             let text = rule.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -224,27 +221,34 @@ public enum LearningRules {
         String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(600))
     }
 
-    /// The question of the generalization run.
-    static func question(cases: [(name: String, text: String)], rules: LearnedRules, limits: [String: Double], config: Config.Steward) -> String {
+    /// The newest use cases, and those the current rules came from: a rule must not lose
+    /// its evidence. `names` are sorted by date.
+    static func selected(_ names: [String], rules: LearnedRules, limit: Int) -> [String] {
+        let cited = Set((rules.lessons + rules.scenarios + rules.pending).flatMap(\.cases) + rules.timings.values.flatMap(\.cases))
+        let newest = Set(names.suffix(limit))
+        return names.filter { newest.contains($0) || cited.contains($0) }
+    }
+
+    static func question(cases: [(name: String, text: String)], rules: LearnedRules, config: Config.Steward) -> String {
+        let current = rules.apply(to: config)
         var lines = ["Timings (now, bounds):"]
-        for (name, bounds) in config.timingBounds.sorted(by: { $0.key < $1.key }) {
-            lines.append("- \(name): \(limits[name] ?? 0), \(bounds[0]) to \(bounds[1])")
+        for timing in Config.Steward.timings {
+            guard let bounds = config.timingBounds[timing.name] else { continue }
+            lines.append("- \(timing.name): \(current[keyPath: timing.path]), \(bounds[0]) to \(bounds[1])")
         }
         lines.append("\nCurrent rules:")
-        let current = rules.lessons.map { "- \($0.id) (lesson): \($0.text)" } + rules.scenarios.map { "- \($0.id) (scenario): \($0.text)" }
-        lines += current.isEmpty ? ["none"] : current
-        if !rules.refused.isEmpty { lines += ["\nRefused by the user, do not propose again:"] + rules.refused.map { "- \($0)" } }
+        let inForce = rules.lessons.map { "- \($0.id) (lesson): \($0.text)" } + rules.scenarios.map { "- \($0.id) (scenario): \($0.text)" }
+        lines += inForce.isEmpty ? ["none"] : inForce
+        if !rules.refused.isEmpty {
+            lines += ["\nRefused or taken back by the user. Do not propose these or nearly the same again:"] + rules.refused.map { "- \($0)" }
+        }
         lines.append("\nUse cases:")
         lines += cases.map { "\n<case id=\"\($0.name)\">\n\($0.text)</case>" }
         return lines.joined(separator: "\n")
     }
 
     static func parse(_ text: String) throws -> LearningProposal {
-        var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if body.hasPrefix("```"), body.hasSuffix("```"), let line = body.firstIndex(of: "\n") {
-            body = String(body[body.index(after: line)...].dropLast(3))
-        }
-        do { return try JSONDecoder().decode(LearningProposal.self, from: Data(body.utf8)) } catch {
+        do { return try StewardAnswer.decode(LearningProposal.self, from: text) } catch {
             throw StewardFailure("the proposal is not the expected JSON object")
         }
     }
@@ -286,27 +290,19 @@ public struct StewardCase: Codable, Sendable, Equatable {
 
     static let dryRun = "Dry run: SendMessage is off, only list the asks.\n"
 
-    /// Runs every case without tools, so nothing can be sent. Returns the failures by name
-    /// and what the runs cost.
+    /// Gives every case to `ask`, which must have no tools, and returns the failures by
+    /// name. An error of `ask` ends the run: it says nothing about the case.
     public static func check(
-        _ cases: [StewardCase], instructions: String, model: String, executable: String, directory: String,
-        runner: any StewardRunner, timeout: Double, report: @Sendable (String, String?) -> Void = { _, _ in }
-    ) async -> (failures: [String: String], costUSD: Double) {
-        let launch = StewardLaunch.question(executable: executable, model: model, instructions: instructions, directory: directory)
+        _ cases: [StewardCase], report: (String, String?) -> Void = { _, _ in }, ask: (String) async throws -> String
+    ) async throws -> [String: String] {
         var failures: [String: String] = [:]
-        var cost = 0.0
         // One at a time: a session takes about 150 MB.
         for entry in cases {
-            do {
-                let answer = try await runner.ask(launch, text: dryRun + entry.snapshot, timeout: timeout)
-                cost += answer.costUSD
-                failures[entry.name] = entry.mismatch(answer.text)
-            } catch {
-                failures[entry.name] = String(describing: error)
-            }
-            report(entry.name, failures[entry.name])
+            let failure = entry.mismatch(try await ask(dryRun + entry.snapshot))
+            failures[entry.name] = failure
+            report(entry.name, failure)
         }
-        return (failures, cost)
+        return failures
     }
 }
 

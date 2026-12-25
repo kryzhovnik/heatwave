@@ -37,8 +37,25 @@ public actor Steward {
         var newKeys: Set<String> = []
         var session: Session?
         var problem: String?
-        var isLearning = false
+        var limit: UsageLimits.Reached?
+        var learning: (run: Int, task: Task<Void, Never>)?
+        var launched: Launched?
+        var instructionsAreOld = false
         var savedCommands = CommandHistory()
+    }
+
+    private struct Launched {
+        var dryRun: Bool
+        var model: String
+        var claudePath: String?
+        var instructions: String
+    }
+
+    private struct Send {
+        var id: String
+        var to: String
+        var text: String
+        var failed = false
     }
 
     private struct Session {
@@ -48,9 +65,12 @@ public actor Steward {
         var costUSD = 0.0
         /// The turn that Heatwave started.
         var wake: (reason: StewardEngine.Wake, text: String, decision: String?)?
-        /// The snapshot the session read last.
+        /// The snapshot the session read last, its findings and its wake. Answers are about
+        /// these: by now the facts may differ.
         var snapshot = ""
-        var sends: [(id: String, to: String, text: String, failed: Bool)] = []
+        var findings: [Finding] = []
+        var wakeID: String?
+        var sends: [Send] = []
     }
 
     private var live: Live?
@@ -59,6 +79,7 @@ public actor Steward {
     private var latest: Snapshot?
     private var problems: [Problem] = []
     private var tokens = 0
+    private var learningRuns = 0
     private var published: StewardState?
 
     static let decisionLimit = 500
@@ -106,32 +127,56 @@ public actor Steward {
             live!.lastCheck = snapshot.time
             check(snapshot)
         }
-        guard live != nil else { return }
+        live!.limit = UsageLimits.reached(live!.status, config: config, now: snapshot.date)
+        if live!.limit != nil { pause() } else { step(snapshot) }
+        publish()
+    }
+
+    private func step(_ snapshot: Snapshot) {
         var now = StewardEngine.Situation(time: snapshot.time, date: snapshot.date)
         now.problem = !live!.newKeys.isEmpty
         now.outcome = nextUseCase() != nil
         now.openQuestion = live!.decisions.contains { $0.isOpenQuestion(now: snapshot.date, questionMinutes: limits.questionMinutes) }
-        let before = live!.engine.phase
+        if let launched = live!.launched {
+            if (launched.dryRun, launched.model, launched.claudePath) != (config.dryRun, config.model, config.claudePath) {
+                now.restart = .now
+            } else if live!.instructionsAreOld {
+                now.restart = .whenQuiet
+            }
+        }
         for effect in live!.engine.step(now, config: config) {
             switch effect {
             case .launch: launch(snapshot)
             case let .send(wake): send(wake, snapshot)
-            case .stop: stopSession(timedOut: before)
+            case .stop:
+                if case .waiting = live!.engine.phase { live!.problem = "no answer within \(Int(config.turnTimeoutSeconds)) s" }
+                endSession()
             }
         }
-        publish()
+    }
+
+    /// At a limit the session ends, so that nothing more can be sent or spent.
+    private func pause() {
+        if live!.engine.isRunning { log.notice("paused: \(self.live!.limit?.reason ?? "", privacy: .public)") }
+        endSession()
+        live!.engine.pause()
     }
 
     /// Call when the app quits.
     public func turnOff() {
-        guard let live else {
+        guard live != nil else {
             if published?.isOn == true { publish() }
             return
         }
-        live.session?.transport.stop()
-        live.logSource.stop()
-        Darwin.close(live.lock)
-        self.live = nil
+        endSession()
+        live!.learning?.task.cancel()
+        for decision in live!.decisions where decision.kind == .notify && decision.outcome == nil {
+            output(.withdraw(StewardNotice.prefix + decision.id))
+        }
+        if live!.status.tooFewTold != nil { output(.withdraw(StewardNotice.tooFewCases)) }
+        live!.logSource.stop()
+        Darwin.close(live!.lock)
+        live = nil
         log.notice("off")
         publish()
     }
@@ -146,6 +191,7 @@ public actor Steward {
         live.userRules = store.read([UserRule].self, "user-rules.json") ?? []
         live.status = store.read(StewardStore.Status.self, "status.json") ?? .init()
         live.status.since = live.status.since ?? now
+        live.policy = WakePolicy(reopened: live.status.keysReopened)
         live.learned = store.learnedRules()
         live.facts.commands = store.read(CommandHistory.self, "commands.json") ?? .init()
         live.savedCommands = live.facts.commands
@@ -154,7 +200,10 @@ public actor Steward {
         return live
     }
 
-    private var limits: FindingLimits { live?.learned.apply(to: FindingLimits(config)) ?? FindingLimits(config) }
+    private var limits: FindingLimits { FindingLimits(live?.learned.apply(to: config) ?? config) }
+
+    /// The time of the facts; a sample is at most a few seconds old.
+    private var now: Date { latest?.date ?? Date() }
 
     // MARK: Facts
 
@@ -177,21 +226,47 @@ public actor Steward {
             recordMiss("memory was short for \(Int(config.missedMinutes)) min and the steward did nothing", input)
         }
 
-        let excluded = Set(live!.findings.filter { finding in live!.userRules.contains { $0.subject == finding.subject } }.map(\.key))
-        let waiting = Set(live!.decisions.filter { $0.outcome == nil }.map(\.key))
-        live!.newKeys.formUnion(live!.policy.new(live!.findings, pressure: input.pressure, closed: excluded.union(waiting)).map(\.key))
-        live!.newKeys.formIntersection(live!.findings.map(\.key))
+        live!.policy.update(input, findings: live!.findings, reopenMinutes: config.criticalReopenMinutes)
+        if live!.policy.reopened != live!.status.keysReopened {
+            live!.status.keysReopened = live!.policy.reopened
+            save(live!.status, "status.json")
+        }
+        let live = live!
+        let new = self.live!.policy.new(live.findings) { finding in
+            live.userRules.contains { $0.subject == finding.subject } || Self.isSettled(finding, in: live)
+        }
+        self.live!.newKeys.formUnion(new.map(\.key))
+        self.live!.newKeys.formIntersection(live.findings.map(\.key))
+        if let launched = live.launched { self.live!.instructionsAreOld = (try? instructions()) != launched.instructions }
 
-        if live!.facts.commands != live!.savedCommands {
-            live!.savedCommands = live!.facts.commands
-            save(live!.savedCommands, "commands.json")
+        if live.facts.commands != live.savedCommands {
+            self.live!.savedCommands = live.facts.commands
+            save(live.facts.commands, "commands.json")
         }
         considerLearning(input.now)
     }
 
+    /// The steward already asked or told about this very process or simulator. It stays so
+    /// after the outcome, until critical pressure reopens it.
+    private static func isSettled(_ finding: Finding, in live: Live, kind: StewardDecision.Kind? = nil) -> Bool {
+        live.decisions.contains { decision in
+            guard let old = decision.finding, old.key == finding.key, old.target == finding.target, kind == nil || decision.kind == kind else { return false }
+            return decision.outcome == nil || decision.date > live.policy.reopened ?? .distantPast
+        }
+    }
+
+    private func instructions() throws -> String {
+        try live!.learned.instructions(shipped: StewardResources.instructions(), config: config)
+    }
+
     private func measureOutcomes(_ input: FactInput) {
         var changed = false
-        for index in live!.decisions.indices {
+        for index in live!.decisions.indices where live!.decisions[index].outcome == nil {
+            let alone = OutcomeRules.runningAlone(live!.decisions[index], input: input)
+            if !alone.isSubset(of: live!.decisions[index].ranAlone) {
+                live!.decisions[index].ranAlone.formUnion(alone)
+                changed = true
+            }
             guard let (outcome, reason) = OutcomeRules.outcome(
                 live!.decisions[index], input: input, questionMinutes: limits.questionMinutes, outcomeHours: config.outcomeHours
             ) else { continue }
@@ -207,15 +282,20 @@ public actor Steward {
         let decision = live!.decisions[index]
         journal("\(decision.key): outcome \(outcome.rawValue), \(reason)")
         if decision.kind == .notify { output(.withdraw(StewardNotice.prefix + decision.id)) }
-        // A good decision becomes a case that later rules must still get right.
-        if outcome == .hit {
-            let expected = StewardCase.Expectation(asks: decision.to.map { [$0] } ?? [], notify: decision.kind == .notify ? decision.key : nil)
-            save(StewardCase(name: decision.id, snapshot: decision.snapshot, expected: expected), "cases/\(decision.id).json")
-            for old in store.files(in: "cases").dropLast(Self.localCaseLimit) {
-                try? FileManager.default.removeItem(at: store.url("cases/\(old)"))
-            }
-        }
+        if outcome == .hit, let wake = decision.wakeID { saveCase(wake: wake) }
     }
+
+    /// A wake whose decisions were all good becomes a case that later rules must still get
+    /// right. One case for all of them: the model answers the whole snapshot at once.
+    private func saveCase(wake: String) {
+        let decisions = live!.decisions.filter { $0.wakeID == wake }
+        guard decisions.allSatisfy({ $0.outcome == .hit }) else { return }
+        let expected = StewardCase.Expectation(asks: decisions.compactMap(\.to), notify: decisions.first { $0.kind == .notify }?.key)
+        save(StewardCase(name: wake, snapshot: decisions[0].snapshot, expected: expected), "cases/\(wake).json")
+        for old in store.files(in: "cases").dropLast(Self.localCaseLimit) { removeCase(String(old.dropLast(5))) }
+    }
+
+    private func removeCase(_ name: String) { try? FileManager.default.removeItem(at: store.url("cases/\(name).json")) }
 
     private func recordMiss(_ reason: String, _ input: FactInput) {
         let decision = StewardDecision(
@@ -229,15 +309,17 @@ public actor Steward {
     // MARK: Session
 
     private func launch(_ snapshot: Snapshot) {
+        live!.launched = Launched(dryRun: config.dryRun, model: config.model, claudePath: config.claudePath, instructions: "")
+        live!.instructionsAreOld = false
         do {
-            guard let executable = config.claudePath ?? ProgramFinder.find("claude") else {
-                throw StewardFailure("Claude Code was not found; set steward.claude_path")
-            }
-            let instructions = store.url("instructions.md")
-            try live!.learned.instructions(shipped: StewardResources.instructions()).write(to: instructions, atomically: true, encoding: .utf8)
+            let executable = try ProgramFinder.claude(config.claudePath)
+            let text = try instructions()
+            live!.launched?.instructions = text
+            let file = store.url("instructions.md")
+            try text.write(to: file, atomically: true, encoding: .utf8)
             let launch = StewardLaunch.session(
-                executable: executable, model: config.model, instructions: instructions.path, dryRun: config.dryRun,
-                directory: store.url("work").path
+                executable: executable, model: config.model, instructions: file.path, dryRun: config.dryRun,
+                budgetUSD: config.dailyCostLimitUSD - live!.status.cost(on: snapshot.date), directory: store.url("work").path
             )
             let transport = try runner.start(launch)
             tokens += 1
@@ -270,6 +352,8 @@ public actor Steward {
             text = snapshotText(wake.rawValue, input, journal: journal)
             live!.session!.firstWake = false
             live!.session!.snapshot = text
+            live!.session!.findings = live!.findings
+            live!.session!.wakeID = newID(input.now)
             live!.newKeys = []
         }
         live!.session!.wake = (wake, text, decision)
@@ -280,9 +364,11 @@ public actor Steward {
         let open = live!.decisions.filter { $0.outcome == nil }.map { decision in
             let time = FindingRules.clock(decision.date, now: input.now)
             guard decision.kind == .ask else { return "\(decision.key): told the user at \(time)" }
+            // Without a finding only its words say what it was about.
+            let text = decision.finding == nil ? ": \"\(FindingRules.clean(decision.text))\"" : ""
             let deadline = FindingRules.clock(decision.date.addingTimeInterval(limits.questionMinutes * 60), now: input.now)
             let answer = decision.replied.map { "it wrote back at \(FindingRules.clock($0, now: input.now))" } ?? "no answer yet, open until \(deadline)"
-            return "\(decision.key): asked \"\(FindingRules.clean(decision.to ?? ""))\" at \(time), \(answer)"
+            return "\(decision.key): asked \"\(FindingRules.clean(decision.to ?? ""))\" at \(time), \(answer)\(text)"
         }
         return SnapshotText.render(
             wake: wake, input: input, findings: live!.findings, uses: live!.uses, open: open,
@@ -305,21 +391,20 @@ public actor Steward {
         """
     }
 
-    private func stopSession(timedOut phase: StewardEngine.Phase) {
-        if case .waiting = live!.engine.phase, case .busy = phase {
-            live!.problem = "no answer within \(Int(config.turnTimeoutSeconds)) s"
-        }
-        live!.session?.transport.stop()
+    /// Every end of a session goes through here: a message that is out must stay known.
+    private func endSession() {
+        guard let session = live!.session else { return }
         live!.session = nil
+        session.transport.stop()
+        recordSends(session.sends, of: session, reply: session.wake == nil)
     }
 
     /// The session does not work: stop it, show why and try again later.
     private func fail(_ reason: String, time: Double) {
         guard live != nil else { return }
         log.error("failed: \(reason, privacy: .public)")
+        endSession()
         live!.problem = String(reason.prefix(300))
-        live!.session?.transport.stop()
-        live!.session = nil
         live!.engine.failed(at: time, config: config)
     }
 
@@ -343,7 +428,9 @@ public actor Steward {
                 break
             }
         case let .send(id, to, text):
-            live!.session!.sends.append((id, to, text, false))
+            live!.session!.sends.append(Send(id: id, to: to, text: text))
+            live!.status.count(\.messages, now)
+            save(live!.status, "status.json")
             log.notice("message to \(to, privacy: .private)")
         case let .toolResult(id, failed):
             if let index = live!.session!.sends.firstIndex(where: { $0.id == id }) { live!.session!.sends[index].failed = failed }
@@ -352,19 +439,29 @@ public actor Steward {
         case .other:
             return
         }
+        enforceLimits(after: event)
         publish()
     }
 
+    /// Not between a message and its result: whether it went out must be known.
+    private func enforceLimits(after event: StewardEvent) {
+        if case .send = event, live!.status.messages.count <= Int(config.maxMessagesPerHour) { return }
+        live!.limit = UsageLimits.reached(live!.status, config: config, now: now)
+        if live!.limit != nil { pause() }
+    }
+
     private func turnEnded(_ result: StewardEvent.Result, time: Double) {
-        let now = Date()
+        let now = now
         let own = result.peer == nil
-        let wake = own ? live!.session!.wake : nil
-        let sends = live!.session!.sends
-        live!.session!.sends = []
-        if own { live!.session!.wake = nil }
-        let cost = max(0, result.costUSD - live!.session!.costUSD)
+        let session = live!.session!
+        let wake = own ? session.wake : nil
+        let cost = max(0, result.costUSD - session.costUSD)
         live!.session!.costUSD = result.costUSD
-        spend(cost, now)
+        spend(cost)
+        if !own {
+            live!.status.count(\.peerTurns, now)
+            save(live!.status, "status.json")
+        }
 
         var record = WakeRecord(
             date: now, reason: wake?.reason.rawValue ?? "message", snapshot: wake?.text, message: result.peer?.body,
@@ -374,10 +471,12 @@ public actor Steward {
             do { try store.append(record, to: "wakes.jsonl") } catch { log.error("wakes.jsonl: \(error, privacy: .public)") }
         }
         if result.isError {
-            record.error = "Claude Code reported an error"
-            fail(result.text.isEmpty ? record.error! : result.text, time: time)
+            record.error = result.text
+            fail(result.text, time: time)
             return
         }
+        live!.session!.sends = []
+        if own { live!.session!.wake = nil }
         live!.engine.turnEnded(own: own, contextTokens: result.contextTokens, time: time, config: config)
         if let peer = result.peer { markReplied(peer, now) }
 
@@ -386,76 +485,112 @@ public actor Steward {
             answer = try StewardAnswer.parse(result.text)
         } catch {
             record.error = error.description
+            recordSends(session.sends, of: session, reply: !own)
             live!.problem = "its last answer was not usable: \(error.description)"
-            // A message may be out although the answer is not usable: the next session must know.
-            for send in sends where !send.failed { journal("sent to \(send.to) without a usable answer: \(send.text)") }
             return
         }
-        live!.problem = Self.mismatch(answer.asks, sends: sends.map { ($0.to, $0.failed) }, dryRun: config.dryRun)
-        record.error = live!.problem
+        live!.problem = config.dryRun ? nil : recordAsks(answer.asks, sends: session.sends, of: session, peer: result.peer)
         if live!.problem == nil {
             live!.status.lastGoodRun = now
             save(live!.status, "status.json")
         }
         if wake?.reason == .outcome {
             if let id = wake?.decision, let useCase = answer.useCase { write(useCase, decision: id, now) }
-            return
+        } else {
+            for line in answer.journal { journal(line) }
+            if let notify = answer.notify { post(notify, of: session, own: own) }
         }
-        for line in answer.journal { journal(line) }
-        if !config.dryRun {
-            let failed = Set(sends.filter(\.failed).map(\.to))
-            for ask in answer.asks where !failed.contains(ask.to) { recordAsk(ask, now) }
-        }
-        if let notify = answer.notify { post(notify, now) }
+        record.error = live!.problem
     }
 
-    /// The asks in the answer against the messages that really went out.
-    static func mismatch(_ asks: [StewardAnswer.Ask], sends: [(to: String, failed: Bool)], dryRun: Bool) -> String? {
-        if dryRun { return nil }
-        if let failed = sends.first(where: \.failed) { return "its message to \"\(failed.to)\" was not delivered" }
-        if asks.count != sends.count { return "it sent \(sends.count) messages but listed \(asks.count)" }
-        // A reply goes to the address of the message (`uds:…`), not to a name.
-        let names = Set(asks.map(\.to))
-        if let other = sends.first(where: { !$0.to.hasPrefix("uds:") && !names.contains($0.to) }) {
-            return "it wrote to \"\(other.to)\" without listing it"
+    // MARK: Questions
+
+    /// Records the asks that really went out and returns what was wrong with them.
+    private func recordAsks(_ asks: [StewardAnswer.Ask], sends: [Send], of session: Session, peer: StewardEvent.Peer?) -> String? {
+        // A reply goes to the address of the message (`uds:…`) or to its sender's name.
+        func isReply(_ send: Send) -> Bool { peer != nil && (send.to.hasPrefix("uds:") || send.to == peer?.name) }
+        var problem = sends.first(where: \.failed).map { "its message to \"\($0.to)\" was not delivered" }
+        var sent = sends.filter { !$0.failed && !isReply($0) }
+        var replies = sends.count { !$0.failed && isReply($0) }
+        for ask in asks {
+            if let index = sent.firstIndex(where: { $0.to == ask.to }) {
+                sent.remove(at: index)
+                let finding = session.findings.first { $0.key == ask.key }
+                problem = record(ask, about: finding, of: session, own: peer == nil) ?? problem
+            } else if replies > 0 {
+                replies -= 1
+            } else {
+                problem = problem ?? "it listed a message to \"\(ask.to)\" that it did not send"
+            }
         }
+        if let other = sent.first { problem = problem ?? "it wrote to \"\(other.to)\" without listing it" }
+        recordSends(sent, of: session, reply: false)
+        return problem
+    }
+
+    /// Records messages without a usable answer next to them, so that no later session
+    /// asks the same again.
+    private func recordSends(_ sends: [Send], of session: Session, reply: Bool) {
+        for send in sends where !send.failed {
+            journal("sent to \(send.to), not listed in an answer: \(send.text)")
+            guard !reply, !send.to.hasPrefix("uds:") else { continue }
+            let finding = Self.finding(in: send, of: session.findings)
+            _ = record(.init(key: finding?.key ?? "message", to: send.to, text: send.text), about: finding, of: session, own: true)
+        }
+    }
+
+    /// The finding that a message names by its PID or device, or the only one of its receiver.
+    private static func finding(in send: Send, of findings: [Finding]) -> Finding? {
+        let words = Set(send.text.split { !$0.isLetter && !$0.isNumber && $0 != "-" }.map(String.init))
+        let named = findings.first { finding in
+            switch finding.target {
+            case let .process(identity): words.contains(String(identity.pid))
+            case let .simulator(device): words.contains(device.udid)
+            case .jointRun, nil: false
+            }
+        }
+        let owned = findings.filter { finding in
+            if case let .session(session) = finding.owner { session.name == send.to } else { false }
+        }
+        return named ?? (owned.count == 1 ? owned[0] : nil)
+    }
+
+    /// Returns why it is not a new question.
+    private func record(_ ask: StewardAnswer.Ask, about finding: Finding?, of session: Session, own: Bool) -> String? {
+        if finding != nil, live!.decisions.contains(where: { $0.kind == .ask && $0.key == ask.key && $0.outcome == nil }) {
+            journal("\(ask.key): a second question to \(ask.to) while the first is open")
+            return "it sent a second question about \(ask.key) while the first is open"
+        }
+        add(StewardDecision(
+            id: newID(now), date: now, key: ask.key, kind: .ask, to: ask.to, text: ask.text, finding: finding,
+            snapshot: session.snapshot, wakeID: own ? session.wakeID : nil
+        ))
         return nil
     }
 
     private func markReplied(_ peer: StewardEvent.Peer, _ now: Date) {
-        for index in live!.decisions.indices where live!.decisions[index].kind == .ask && live!.decisions[index].outcome == nil {
-            var pid: Int32?
-            if case let .session(session) = live!.decisions[index].finding?.owner { pid = session.pid }
-            guard (pid != nil && pid == peer.pid) || live!.decisions[index].to == peer.name else { continue }
-            live!.decisions[index].replied = live!.decisions[index].replied ?? now
-        }
+        guard let index = OutcomeRules.answered(live!.decisions, by: peer) else { return }
+        live!.decisions[index].replied = live!.decisions[index].replied ?? now
         saveDecisions()
     }
 
-    /// Records a question about a finding; a reply about something else has no outcome.
-    private func recordAsk(_ ask: StewardAnswer.Ask, _ now: Date) {
-        guard let finding = live!.findings.first(where: { $0.key == ask.key }) else { return }
-        add(StewardDecision(
-            id: newID(now), date: now, key: ask.key, kind: .ask, to: ask.to, text: ask.text, finding: finding,
-            snapshot: live!.session?.snapshot ?? ""
-        ))
-    }
-
-    private func post(_ notify: StewardAnswer.Notify, _ now: Date) {
-        guard let finding = live!.findings.first(where: { $0.key == notify.key }) else {
+    private func post(_ notify: StewardAnswer.Notify, of session: Session, own: Bool) {
+        guard let finding = session.findings.first(where: { $0.key == notify.key }) else {
             live!.problem = "it told the user about \"\(notify.key)\", which is not in the snapshot"
             return
         }
         // Checked here too, whatever the model decided.
-        let silenced = live!.userRules.contains { $0.subject == finding.subject }
-        let told = live!.decisions.contains { $0.kind == .notify && $0.key == notify.key && $0.outcome == nil }
-        guard !silenced, !told, finding.kind != .problem else {
-            journal("\(notify.key): Heatwave dropped a notification (\(silenced ? "the user wants it left alone" : "the user knows already"))")
+        let obstacle: String? = if live!.userRules.contains(where: { $0.subject == finding.subject }) { "the user wants it left alone" }
+            else if finding.kind == .problem || Self.isSettled(finding, in: live!, kind: .notify) { "the user knows already" }
+            else if let target = finding.target, live!.input?.has(target) == false { "it is gone" }
+            else { nil }
+        if let obstacle {
+            journal("\(notify.key): Heatwave dropped a notification (\(obstacle))")
             return
         }
         let decision = StewardDecision(
             id: newID(now), date: now, key: notify.key, kind: .notify, text: notify.text, finding: finding,
-            snapshot: live!.session?.snapshot ?? ""
+            snapshot: session.snapshot, wakeID: own ? session.wakeID : nil
         )
         add(decision)
         output(.post(Self.notice(decision)))
@@ -494,7 +629,7 @@ public actor Steward {
         guard live != nil, let index = live!.decisions.firstIndex(where: { $0.id == id }),
               let finding = live!.decisions[index].finding else { return }
         if !live!.userRules.contains(where: { $0.subject == finding.subject }) {
-            live!.userRules.append(UserRule(subject: finding.subject, key: finding.key, date: Date()))
+            live!.userRules.append(UserRule(subject: finding.subject, key: finding.key, date: now))
             save(live!.userRules, "user-rules.json")
         }
         if live!.decisions[index].outcome == nil { close(index, .falseAlarm, "the user wants it left alone") }
@@ -525,127 +660,96 @@ public actor Steward {
     }
 
     private func considerLearning(_ now: Date) {
-        guard !live!.isLearning, now >= live!.status.nextLearning ?? .distantPast else { return }
+        guard live!.learning == nil, live!.limit == nil, now >= live!.status.nextLearning ?? .distantPast else { return }
         let since = live!.status.lastLearning ?? live!.status.since ?? now
         switch LearningRules.trigger(newCases: newUseCases, since: since, now: now, config: config) {
         case .none:
             break
         case .ready:
             // The first run waits for the button.
-            if live!.status.lastLearning != nil { startLearning() }
+            if live!.status.lastLearning != nil { startGeneralization() }
         case .tooFew:
             guard live!.status.tooFewTold ?? .distantPast < now.addingTimeInterval(-config.generalizeDays * 86_400) else { break }
             live!.status.tooFewTold = now
             save(live!.status, "status.json")
             output(.post(StewardNotice(
-                identifier: StewardNotice.prefix + "few-cases", title: "Steward",
-                text: "Only \(newUseCases) use cases in \(Int(config.generalizeDays)) days. Either the Mac does not need the steward, or it misses problems.",
-                action: nil, canLeaveAlone: false
+                identifier: StewardNotice.tooFewCases, title: "Steward", text: tooFewText, action: nil, canLeaveAlone: false
             )))
         }
     }
 
+    private var tooFewText: String {
+        "Only \(newUseCases) use cases in \(Int(config.generalizeDays)) days. Either the Mac does not need the steward, or it misses problems."
+    }
+
     /// The button "Generalize".
     public func generalize() {
-        guard live != nil, !live!.isLearning, newUseCases > 0 else { return }
-        startLearning()
+        guard live != nil, live!.learning == nil, live!.limit == nil, newUseCases > 0 else { return }
+        startGeneralization()
         publish()
     }
 
-    private func startLearning() {
-        live!.isLearning = true
-        Task { await learn() }
+    private func startGeneralization() {
+        let date = now
+        learn(isGeneralization: true) { run in try await run.generalize(date: date) }
     }
 
-    private func learn() async {
-        guard live != nil else { return }
-        do {
-            let current = live!.learned
-            let cases = store.files(in: "use-cases").compactMap { name in
-                (try? String(contentsOf: store.url("use-cases/\(name)"), encoding: .utf8)).map { (name: String(name.dropLast(3)), text: $0) }
+    /// "Accept" on a scenario: it applies when the case set still passes.
+    public func accept(rule id: String) {
+        guard live != nil, live!.learning == nil, live!.limit == nil, let rule = live!.learned.pending.first(where: { $0.id == id }) else { return }
+        learn(isGeneralization: false) { run in try await run.accept(rule) }
+        publish()
+    }
+
+    private func learn(isGeneralization: Bool, _ work: @escaping @Sendable (inout LearningRun) async throws -> LearningRun.Result) {
+        learningRuns += 1
+        let id = learningRuns
+        let start = LearningRun(
+            store: store, runner: runner, config: config, current: live!.learned,
+            budgetUSD: config.dailyCostLimitUSD - live!.status.cost(on: now)
+        ) { [weak self] cost in await self?.spend(cost, onRun: id) }
+        live!.learning = (id, Task { [weak self] in
+            var run = start
+            let result: Result<LearningRun.Result, any Error>
+            do { result = .success(try await work(&run)) } catch { result = .failure(error) }
+            await self?.learned(result, run: id, isGeneralization: isGeneralization)
+        })
+    }
+
+    /// False for a run that `turnOff` cancelled, also when the steward is on again.
+    private func isCurrent(run: Int) -> Bool { live?.learning?.run == run }
+
+    private func spend(_ cost: Double, onRun run: Int) {
+        guard isCurrent(run: run) else { return }
+        spend(cost)
+        publish()
+    }
+
+    private func learned(_ result: Result<LearningRun.Result, any Error>, run: Int, isGeneralization: Bool) {
+        guard isCurrent(run: run) else { return }
+        live!.learning = nil
+        switch result {
+        case let .success(result):
+            for name in result.staleCases { removeCase(name) }
+            live!.status.learningNote = result.note
+            if let rules = result.rules { adopt(rules, note: result.note) }
+            for line in result.journal { journal("learning: \(line)") }
+            if isGeneralization {
+                live!.status.lastLearning = now
+                live!.status.nextLearning = nil
             }
-            let bounds = limits
-            let timings = [
-                "young_minutes": bounds.youngMinutes, "idle_minutes": bounds.idleMinutes, "unused_hours": bounds.unusedHours,
-                "hung_minutes": bounds.hungMinutes, "question_minutes": bounds.questionMinutes, "joint_run_minutes": bounds.jointRunMinutes,
-            ]
-            let question = LearningRules.question(cases: cases, rules: current, limits: timings, config: config)
-            let prompt = store.url("generalize.md")
-            try StewardResources.generalize().write(to: prompt, atomically: true, encoding: .utf8)
-            let answer = try await runner.ask(
-                .question(executable: try executable(), model: config.generalizeModel, instructions: prompt.path, directory: store.url("work").path),
-                text: question, timeout: config.turnTimeoutSeconds * 2
-            )
-            guard live != nil else { return }
-            spend(answer.costUSD, Date())
-            let messages = store.lines(WakeRecord.self, "wakes.jsonl").compactMap(\.message)
-            var (rules, notes) = LearningRules.merge(
-                try LearningRules.parse(answer.text), into: current, knownCases: Set(cases.map(\.name)),
-                peerMessages: messages, config: config, date: Date()
-            )
-            if (rules.timings, rules.lessons, rules.scenarios) != (current.timings, current.lessons, current.scenarios),
-               let failure = await failedCase(rules, current: current) {
-                guard live != nil else { return }
-                notes.append("not applied, a case failed: \(failure)")
-                rules.timings = current.timings
-                rules.lessons = current.lessons
-                rules.scenarios = current.scenarios
-            }
-            guard live != nil else { return }
-            adopt(rules, note: notes.isEmpty ? "no pattern in \(cases.count) use cases" : notes.joined(separator: "; "))
-            for note in notes { journal("learning: \(note)") }
-            live!.status.lastLearning = Date()
-            live!.status.nextLearning = nil
-        } catch {
-            guard live != nil else { return }
-            live!.status.learningNote = "The last generalization failed: \(error)"
-            live!.status.nextLearning = Date().addingTimeInterval(86_400)
+        case let .failure(error):
+            live!.status.learningNote = "The last learning run failed: \(error)"
+            if isGeneralization { live!.status.nextLearning = now.addingTimeInterval(config.learningRetryHours * 3600) }
         }
-        live!.isLearning = false
         save(live!.status, "status.json")
         publish()
     }
 
-    private func executable() throws -> String {
-        guard let path = config.claudePath ?? ProgramFinder.find("claude") else { throw StewardFailure("Claude Code was not found") }
-        return path
-    }
-
-    /// Runs the case set on the changed rules; the first failure, or nil. A case from
-    /// this Mac that the current rules fail too says nothing about the change: it goes.
-    private func failedCase(_ rules: LearnedRules, current: LearnedRules) async -> String? {
-        do {
-            let shipped = try StewardResources.instructions()
-            let candidate = store.url("candidate.md"), now = store.url("current.md")
-            try rules.instructions(shipped: shipped).write(to: candidate, atomically: true, encoding: .utf8)
-            try current.instructions(shipped: shipped).write(to: now, atomically: true, encoding: .utf8)
-            let local = store.files(in: "cases").compactMap { store.read(StewardCase.self, "cases/\($0)") }
-            var failures = try await runCases(StewardResources.cases() + local, candidate)
-            let doubtful = local.filter { failures[$0.name] != nil }
-            for name in try await runCases(doubtful, now).keys {
-                failures[name] = nil
-                try? FileManager.default.removeItem(at: store.url("cases/\(name).json"))
-            }
-            return failures.sorted { $0.key < $1.key }.first.map { "\($0.key): \($0.value)" }
-        } catch {
-            return "\(error)"
-        }
-    }
-
-    private func runCases(_ cases: [StewardCase], _ instructions: URL) async throws -> [String: String] {
-        let result = await StewardCase.check(
-            cases, instructions: instructions.path, model: config.model, executable: try executable(),
-            directory: store.url("work").path, runner: runner, timeout: config.turnTimeoutSeconds
-        )
-        if live != nil { spend(result.costUSD, Date()) }
-        return result.failures
-    }
-
-    /// Saves a new version. The session reads it at its next start.
     private func adopt(_ rules: LearnedRules, note: String) {
         var rules = rules
         rules.version = live!.learned.version + 1
-        rules.date = Date()
+        rules.date = now
         rules.note = note
         do {
             try store.save(rules)
@@ -657,39 +761,17 @@ public actor Steward {
         save(live!.status, "status.json")
     }
 
-    /// "Accept" on a scenario: it applies when the case set still passes.
-    public func accept(rule id: String) async {
-        guard live != nil, !live!.isLearning, let rule = live!.learned.pending.first(where: { $0.id == id }) else { return }
-        live!.isLearning = true
-        publish()
-        let current = live!.learned
-        var rules = current
-        rules.pending.removeAll { $0.id == id }
-        rules.scenarios.append(rule)
-        let failure = await failedCase(rules, current: current)
-        guard live != nil else { return }
-        live!.isLearning = false
-        if let failure {
-            live!.status.learningNote = "\(id) was not applied, a case failed: \(failure)"
-            save(live!.status, "status.json")
-        } else {
-            adopt(rules, note: "accepted \(id)")
-        }
-        journal("learning: \(live!.status.learningNote ?? "")")
-        publish()
-    }
-
     /// "Refuse" on a scenario, or "Roll Back" on a rule in force. A timing's id is its name.
     public func remove(rule id: String) {
-        guard live != nil, !live!.isLearning else { return }
+        guard live != nil, live!.learning == nil else { return }
         var rules = live!.learned
         let gone = (rules.pending + rules.lessons + rules.scenarios).filter { $0.id == id }
         guard !gone.isEmpty || rules.timings[id] != nil else { return }
         rules.pending.removeAll { $0.id == id }
         rules.lessons.removeAll { $0.id == id }
         rules.scenarios.removeAll { $0.id == id }
-        rules.timings[id] = nil
         rules.refused += gone.map(\.text)
+        if let timing = rules.timings.removeValue(forKey: id) { rules.refused.append(LearnedRules.text(timing: id, timing.value)) }
         adopt(rules, note: "the user removed \(id)")
         journal("learning: the user removed \(id)")
         publish()
@@ -719,13 +801,13 @@ public actor Steward {
 
     private func journal(_ text: String) {
         let line = String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(Self.journalLineLimit))
-        do { try store.append(StewardStore.JournalLine(date: Date(), text: line), to: "journal.jsonl") } catch {
+        do { try store.append(StewardStore.JournalLine(date: now, text: line), to: "journal.jsonl") } catch {
             log.error("journal: \(error.localizedDescription, privacy: .public)")
         }
     }
 
-    private func spend(_ cost: Double, _ now: Date) {
-        live!.status.costByDay[StewardStore.day(now), default: 0] += cost
+    private func spend(_ cost: Double) {
+        live!.status.spend(cost, on: now)
         save(live!.status, "status.json")
     }
 
@@ -745,10 +827,11 @@ public actor Steward {
             }
             return state
         }
-        let date = latest?.date ?? Date()
+        let date = now
         state.activity = switch live.engine.phase {
         case .off: .starting
         case let .waiting(until): .waiting(until: date.addingTimeInterval((until - (latest?.time ?? until)).rounded()))
+        case .paused: .paused(until: live.limit?.until ?? date)
         case .idle: live.session?.firstWake == true ? .starting : .idle
         case .busy: .thinking
         }
@@ -757,22 +840,24 @@ public actor Steward {
            case let .waiting(new) = state.activity, abs(old.timeIntervalSince(new)) < 5 { state.activity = .waiting(until: old) }
         state.dryRun = config.dryRun
         state.lastGoodRun = live.status.lastGoodRun
-        state.problem = live.problem
-        state.costTodayUSD = live.status.costByDay[StewardStore.day(date)] ?? 0
+        state.problem = live.limit?.reason ?? live.problem
+        state.costTodayUSD = live.status.cost(on: date)
         state.uses = live.uses
         state.questions = live.decisions.filter { $0.isOpenQuestion(now: date, questionMinutes: limits.questionMinutes) }
             .map { "\($0.key): \($0.to ?? "")" }
         state.told = live.decisions.filter { $0.kind == .notify && $0.outcome == nil }.map(Self.notice)
         state.newUseCases = newUseCases
         state.useCasesNeeded = Int(config.generalizeCases)
-        if live.status.lastLearning == nil, let since = live.status.since {
-            state.canGeneralize = LearningRules.trigger(newCases: newUseCases, since: since, now: date, config: config) == .ready
+        if let since = live.status.lastLearning ?? live.status.since {
+            let trigger = LearningRules.trigger(newCases: newUseCases, since: since, now: date, config: config)
+            state.canGeneralize = live.status.lastLearning == nil && trigger == .ready
+            state.tooFewCases = trigger == .tooFew ? tooFewText : nil
         }
-        state.isLearning = live.isLearning
+        state.isLearning = live.learning != nil
         state.learningNote = live.status.learningNote
         state.pending = live.learned.pending
         state.learned = live.learned.lessons + live.learned.scenarios + live.learned.timings.sorted { $0.key < $1.key }.map {
-            LearnedRules.Rule(id: $0.key, text: "\($0.key) = \($0.value.value)", cases: $0.value.cases)
+            LearnedRules.Rule(id: $0.key, text: LearnedRules.text(timing: $0.key, $0.value.value), cases: $0.value.cases)
         }
         state.leftAlone = live.userRules
         return state

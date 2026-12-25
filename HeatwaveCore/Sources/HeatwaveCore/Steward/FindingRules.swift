@@ -21,7 +21,19 @@ public struct FactInput: Sendable {
     /// Problems of Heatwave's own rules.
     public var problems: [Problem] = []
 
+    public var bootDate: Date?
+
     public init(now: Date) { self.now = now }
+
+    public func has(_ target: Finding.Target) -> Bool {
+        switch target {
+        case let .process(identity): has(identity)
+        case let .simulator(device): simulators.contains { $0.launchd == device.launchd }
+        case let .jointRun(first, second): has(first) && has(second)
+        }
+    }
+
+    public func has(_ identity: ProcessIdentity) -> Bool { processes.contains { $0.identity == identity } }
 }
 
 public struct ProcessDetails: Codable, Sendable, Equatable {
