@@ -145,8 +145,8 @@ public enum FindingRules {
             guard isRoot else { continue }
             let all = tree.descendants(of: process)
             let members = all.filter { $0.name != Ancestry.claudeName }
-            // Such as `tmux`: it ends the sessions in it.
-            if owner == nil, members.count < all.count { continue }
+            // Such as `tmux`: to kill it ends the sessions in it, whoever started it.
+            guard members.count == all.count else { continue }
             let finding: Finding? = if let owner {
                 owned(process, members, input.sessions.state(of: owner, running: running), input, limits)
             } else {

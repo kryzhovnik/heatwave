@@ -98,6 +98,14 @@ import Testing
         #expect(findings([tmux, claude], details: FakeDetails()).isEmpty)
     }
 
+    @Test func aProcessLeftByAnEndedSessionWithALiveOneBelowItIsNoFinding() {
+        let tmux = Facts.process(50, "tmux", age: 9000, memory: 400 << 20), claude = Facts.process(51, "claude", parent: 50, age: 9000)
+        let ended = ClaudeSession(id: "old", pid: nil, name: "Old", status: "ended"), live = Facts.session(51, "Live")
+        let details = FakeDetails(sessions: [50: "old"])
+        #expect(findings([tmux], details: details, sessions: [ended]).map(\.key) == ["left-50"])
+        #expect(findings([tmux, claude], details: details, sessions: [ended, live]).isEmpty)
+    }
+
     @Test func aTerminalOrAnIDEIsNoFinding() {
         var main = Self.browser
         main.memoryBytes = 400 << 20
