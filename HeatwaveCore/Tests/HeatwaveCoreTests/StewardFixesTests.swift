@@ -67,6 +67,17 @@ private let delivered = StewardEvent.toolResult(id: "t", failed: false)
         #expect(harness.runner.launches.last?.arguments.contains("haiku") == true && harness.runner.sessions.count == 3)
     }
 
+    @Test func aChangedThresholdStartsASessionWithNewInstructions() async throws {
+        let harness = Harness()
+        _ = await harness.begin(quiet)
+        var config = harness.config
+        config.unusedHours = 20
+        await harness.tick(70, config: config)
+        #expect(harness.runner.sessions.count == 2)
+        let text = try String(contentsOf: harness.directory.appending(path: "instructions.md"), encoding: .utf8)
+        #expect(text.contains("more than 20 hours"))
+    }
+
     @Test func aSettledKeyIsNotToldAgain() async {
         let harness = Harness()
         let session = await harness.begin(tell)

@@ -1,6 +1,9 @@
-wake: timer 15:30. pressure: warning. swap 11 GB.
+wake: timer 15:30. pressure: warning. swap 11.0 GB of 12.0 GB. thermal: nominal.
 findings:
-- key sim-A420: iOS simulator, 4.1 GB, booted 11:58, last input 12:14. owner: "Chat prototype" (busy).
-sessions: "Chat prototype" busy.
-journal: 15:20 sim-A420: asked "Chat prototype" if it still needs it. No answer yet.
+- key sim-A420: iOS simulator "iPhone 18 Pro" A4200FF0-310D-4502-927A-49E8BCF93C15, 4.1 GB, booted 11:58, last command to it 12:14 (simctl), its processes use 0% of one core. owner: "Chat prototype" (busy).
+sessions: "Chat prototype" busy, 4.3 GB; "Course build" busy, 256 MB.
+open: 
+- sim-A420: asked "Chat prototype" at 15:20, no answer yet, open until 15:50
+journal: 
+- 15:20 sim-A420: asked "Chat prototype" if it still needs the simulator.
 user_rules: none.

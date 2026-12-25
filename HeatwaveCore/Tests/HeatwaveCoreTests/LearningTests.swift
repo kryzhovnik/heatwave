@@ -66,8 +66,20 @@ import Testing
                 guard let start = text.range(of: heading) else { return nil }
                 return text[start.upperBound...].prefix { _ in true }.split(separator: "\n## ", maxSplits: 1).first
             }
-            #expect(section(text) == section(shipped))
+            #expect(section(text) == section(LearnedRules().instructions(shipped: shipped, config: config)))
         }
+    }
+
+    @Test func theThresholdsInTheTextAreTheOnesInForce() throws {
+        let shipped = try StewardResources.instructions()
+        #expect(!shipped.contains(#/\d+ (minutes|hours)/#), "a number that no config changes")
+        var config = config
+        config.questionMinutes = 45
+        var rules = LearnedRules()
+        rules.timings["unused_hours"] = .init(value: 20, cases: [])
+        let text = rules.instructions(shipped: shipped, config: config)
+        #expect(text.contains("more than 20 hours") && text.contains("After 45 minutes") && text.contains("younger than 15 minutes"))
+        #expect(!text.contains("{{"))
     }
 
     @Test func theShippedCasesAreComplete() throws {

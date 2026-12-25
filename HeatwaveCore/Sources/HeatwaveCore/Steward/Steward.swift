@@ -361,15 +361,8 @@ public actor Steward {
     }
 
     private func snapshotText(_ wake: String, _ input: FactInput, journal: [String]?) -> String {
-        let open = live!.decisions.filter { $0.outcome == nil }.map { decision in
-            let time = FindingRules.clock(decision.date, now: input.now)
-            guard decision.kind == .ask else { return "\(decision.key): told the user at \(time)" }
-            // Without a finding only its words say what it was about.
-            let text = decision.finding == nil ? ": \"\(FindingRules.clean(decision.text))\"" : ""
-            let deadline = FindingRules.clock(decision.date.addingTimeInterval(limits.questionMinutes * 60), now: input.now)
-            let answer = decision.replied.map { "it wrote back at \(FindingRules.clock($0, now: input.now))" } ?? "no answer yet, open until \(deadline)"
-            return "\(decision.key): asked \"\(FindingRules.clean(decision.to ?? ""))\" at \(time), \(answer)\(text)"
-        }
+        let open = live!.decisions.filter { $0.outcome == nil }
+            .map { SnapshotText.open($0, now: input.now, questionMinutes: limits.questionMinutes) }
         return SnapshotText.render(
             wake: wake, input: input, findings: live!.findings, uses: live!.uses, open: open,
             rules: live!.userRules.map(\.text), journal: journal

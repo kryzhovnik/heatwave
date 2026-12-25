@@ -79,6 +79,16 @@ public enum SnapshotText {
         return lines.joined(separator: "\n")
     }
 
+    static func open(_ decision: StewardDecision, now: Date, questionMinutes: Double) -> String {
+        let time = FindingRules.clock(decision.date, now: now)
+        guard decision.kind == .ask else { return "\(decision.key): told the user at \(time)" }
+        // Without a finding only its words say what it was about.
+        let text = decision.finding == nil ? ": \"\(FindingRules.clean(decision.text))\"" : ""
+        let deadline = FindingRules.clock(decision.date.addingTimeInterval(questionMinutes * 60), now: now)
+        let answer = decision.replied.map { "it wrote back at \(FindingRules.clock($0, now: now))" } ?? "no answer yet, open until \(deadline)"
+        return "\(decision.key): asked \"\(FindingRules.clean(decision.to ?? ""))\" at \(time), \(answer)\(text)"
+    }
+
     /// The user reads the steward's text next to this button, so both must name one thing.
     private static func button(_ finding: Finding) -> String {
         if case .session = finding.owner { return "" }

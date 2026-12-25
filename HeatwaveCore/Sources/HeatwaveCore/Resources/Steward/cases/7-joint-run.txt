@@ -1,4 +1,8 @@
-wake: problem 14:46, long queue. pressure: normal. thermal: nominal.
-queue suite: running "Fixes" (web app, 2 min of about 5). Waiting: 1) "Year search", branch onboarding-year, web app, full run; 2) "Course build", branch conditionals, web app, full run. Expected wait of the last: 11 min. onboarding-year and conditionals merge cleanly.
-sessions: "Fixes" busy; "Year search" idle; "Course build" idle.
-journal: empty. user_rules: none.
+wake: problem 14:46. pressure: normal. swap 2.0 GB of 3.0 GB. thermal: nominal.
+findings:
+- key queue-suite: long queue suite: two runs of one repository wait, onboarding-year and conditionals; see the queue line. owner: "Year search" (idle).
+queue suite: running "Fixes" (busy), web-app, "bin/rails test" (2 min of about 5 min). Waiting: 1) "Year search" (idle), web-app, branch onboarding-year, "bin/rails test"; 2) "Course build" (idle), web-app, branch conditionals, "bin/rails test". Expected wait of the last: 9 min. onboarding-year and conditionals merge cleanly.
+sessions: "Course build" idle, 256 MB; "Fixes" busy, 256 MB; "Year search" idle, 256 MB.
+open: none.
+journal: empty.
+user_rules: none.
