@@ -148,6 +148,11 @@ public struct Config: Equatable, Sendable {
         /// ... or this many days with at least `generalizeMinCases`.
         public var generalizeDays: Double = 7
         public var generalizeMinCases: Double = 3
+        /// Lowest and highest value that learning may give a timing by itself.
+        public var timingBounds: [String: [Double]] = [
+            "young_minutes": [5, 60], "idle_minutes": [10, 240], "unused_hours": [4, 72],
+            "hung_minutes": [10, 240], "question_minutes": [10, 120], "joint_run_minutes": [3, 30],
+        ]
         public init() {}
     }
 
@@ -241,6 +246,13 @@ extension Config {
         if top.windows.isEmpty { problems.append("top.windows must not be empty") }
         for (index, minutes) in top.windows.enumerated() { positive(minutes, "top.windows[\(index)]") }
         for key in Steward.numbers { positive(steward[keyPath: key.path], "steward.\(key.name)") }
+        for (name, bounds) in steward.timingBounds.sorted(by: { $0.key < $1.key }) {
+            if Config.default.steward.timingBounds[name] == nil {
+                problems.append("steward.timing_bounds.\(name) is not a timing")
+            } else if bounds.count != 2 || !(bounds[0] > 0 && bounds[0] <= bounds[1] && bounds[1].isFinite) {
+                problems.append("steward.timing_bounds.\(name) must be [lowest, highest], both greater than 0")
+            }
+        }
         if !problems.isEmpty { throw ConfigError(problems: problems) }
     }
 
@@ -422,6 +434,8 @@ extension Config.Steward: Decodable {
         claudePath = try c.decodeIfPresent(String.self, forKey: Key("claude_path"))
         model = try c.decodeIfPresent(String.self, forKey: Key("model")) ?? model
         generalizeModel = try c.decodeIfPresent(String.self, forKey: Key("generalize_model")) ?? generalizeModel
+        let bounds = try c.decodeIfPresent([String: [Double]].self, forKey: Key("timing_bounds")) ?? [:]
+        timingBounds.merge(bounds) { $1 }
         for number in Self.numbers {
             if let value = try c.decodeIfPresent(Double.self, forKey: Key(number.name)) {
                 self[keyPath: number.path] = value
@@ -564,6 +578,15 @@ extension Config {
         generalize_cases: 10,
         generalize_days: 7,
         generalize_min_cases: 3,
+        // The lowest and highest value that learning may set by itself.
+        timing_bounds: {
+          young_minutes: [5, 60],
+          idle_minutes: [10, 240],
+          unused_hours: [4, 72],
+          hung_minutes: [10, 240],
+          question_minutes: [10, 120],
+          joint_run_minutes: [3, 30],
+        },
       },
 
       debug: {

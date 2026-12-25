@@ -48,7 +48,7 @@ public enum SnapshotText {
 
     public static func render(
         wake: String, input: FactInput, findings: [Finding], uses: [SessionUse], open: [String], rules: [String],
-        journal: [String]
+        journal: [String]?
     ) -> String {
         var lines: [String] = []
         let swap = input.swap.map { "swap \(FindingRules.size($0.usedBytes)) of \(FindingRules.size($0.totalBytes))" } ?? "swap unknown"
@@ -69,8 +69,11 @@ public enum SnapshotText {
         }.joined(separator: "; ") + "."))
         lines.append("open: " + (open.isEmpty ? "none." : ""))
         lines += open.map { "- \($0)" }
-        lines.append("journal: " + (journal.isEmpty ? "empty." : ""))
-        lines += journal.map { "- \($0)" }
+        // Only for a new session: a running one remembers what it wrote.
+        if let journal {
+            lines.append("journal: " + (journal.isEmpty ? "empty." : ""))
+            lines += journal.map { "- \($0)" }
+        }
         lines.append("user_rules: " + (rules.isEmpty ? "none." : ""))
         lines += rules.map { "- \($0)" }
         return lines.joined(separator: "\n")

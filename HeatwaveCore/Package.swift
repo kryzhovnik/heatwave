@@ -9,7 +9,7 @@ let package = Package(
         .executable(name: "heatwave-probe", targets: ["heatwave-probe"]),
     ],
     targets: [
-        .target(name: "HeatwaveCore"),
+        .target(name: "HeatwaveCore", resources: [.copy("Resources/Steward")]),
         .executableTarget(name: "heatwave-probe", dependencies: ["HeatwaveCore"]),
         .testTarget(
             name: "HeatwaveCoreTests", dependencies: ["HeatwaveCore"],

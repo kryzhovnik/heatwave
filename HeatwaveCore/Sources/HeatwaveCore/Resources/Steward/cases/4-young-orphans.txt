@@ -1,0 +1,5 @@
+wake: timer 18:25. pressure: warning. swap 7.4 GB.
+findings:
+- key webkit-playwright: 4 WebKit processes, 420 MB together, parent launchd, started 18:24:33. owner: unknown.
+sessions: "Course build" busy; "Chat prototype" busy.
+journal: empty. user_rules: none.

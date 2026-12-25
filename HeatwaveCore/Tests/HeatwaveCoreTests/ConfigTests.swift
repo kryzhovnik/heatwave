@@ -26,6 +26,14 @@ import Testing
         }
     }
 
+    @Test func timingBoundsAreMergedAndChecked() throws {
+        let config = try Config.parse("{ steward: { timing_bounds: { young_minutes: [10, 20] } } }")
+        #expect(config.steward.timingBounds["young_minutes"] == [10, 20])
+        #expect(config.steward.timingBounds["idle_minutes"] == [10, 240])
+        #expect(throws: ConfigError.self) { try Config.parse("{ steward: { timing_bounds: { young_minutes: [20, 10] } } }") }
+        #expect(throws: ConfigError.self) { try Config.parse("{ steward: { timing_bounds: { tools: [1, 2] } } }") }
+    }
+
     @Test func unknownKeysAreIgnored() throws {
         let config = try Config.parse("""
         { colour: "red", heavy: { cpu_percent: 90, flavour: 1 } }

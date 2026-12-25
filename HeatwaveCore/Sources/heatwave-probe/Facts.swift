@@ -38,3 +38,27 @@ final class Updates: @unchecked Sendable {
     func append(_ update: SimulatorLogUpdate) { lock.withLock { updates.append(update) } }
     func take() -> [SimulatorLogUpdate] { lock.withLock { defer { updates = [] }; return updates } }
 }
+
+/// `--steward-cases [MODEL]`: the check that every learned rule must pass, on the
+/// shipped instructions.
+func runStewardCases() async -> Never {
+    let arguments = CommandLine.arguments
+    let index = arguments.firstIndex(of: "--steward-cases")!
+    let model = index + 1 < arguments.count ? arguments[index + 1] : Config.default.steward.model
+    guard let claude = ProgramFinder.find("claude") else { fail("claude was not found") }
+    let directory = FileManager.default.temporaryDirectory.appending(path: "steward-cases-\(getpid())")
+    do {
+        try FileManager.default.createDirectory(at: directory.appending(path: "work"), withIntermediateDirectories: true)
+        let instructions = directory.appending(path: "instructions.md")
+        try LearnedRules().instructions(shipped: StewardResources.instructions()).write(to: instructions, atomically: true, encoding: .utf8)
+        let result = await StewardCase.check(
+            try StewardResources.cases(), instructions: instructions.path, model: model, executable: claude,
+            directory: directory.appending(path: "work").path, runner: SystemStewardRunner(), timeout: 180
+        ) { name, failure in print("\(failure == nil ? "ok  " : "FAIL") \(name)\(failure.map { ": \($0)" } ?? "")") }
+        try? FileManager.default.removeItem(at: directory)
+        print(String(format: "%d failed, $%.3f", result.failures.count, result.costUSD))
+        exit(result.failures.isEmpty ? 0 : 1)
+    } catch {
+        fail("\(error)")
+    }
+}

@@ -1,0 +1,6 @@
+wake: problem 17:39. pressure: critical. swap 23.4 of 24 GB. thermal: nominal.
+findings:
+- key docker-vm: 12 GB. owner: none (started by the user's login, 10 days). One container, idle buildkit, 248 MB, no build in 3 h. No docker client process.
+- key sim-4CFF: iOS simulator "chat-app", 4.3 GB, booted 17:34. owner: "Chat prototype" (busy, last tap in the simulator 20 s ago).
+sessions: "Course build" busy; "Chat prototype" busy; "Backups" idle.
+journal: empty. user_rules: none.

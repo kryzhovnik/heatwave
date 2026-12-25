@@ -16,6 +16,8 @@ import HeatwaveCore
 //                                        sampler's cost)
 //   heatwave-probe --facts [SECONDS]     the steward's snapshot of this Mac after SECONDS (default 5);
 //                                        starts no session and sends nothing
+//   heatwave-probe --steward-cases [MODEL]  run the steward's shipped case set on MODEL (default sonnet);
+//                                        uses tokens (about $0.1), has no tools and sends nothing
 //
 // While a simulator runs, its children are polled every sample.sim_interval_seconds
 // between samples, as in the app.
@@ -142,6 +144,10 @@ extension String {
 }
 
 if CommandLine.arguments.contains("--facts") { printFacts() }
+if CommandLine.arguments.contains("--steward-cases") {
+    Task { await runStewardCases() }
+    dispatchMain()
+}
 
 let options = parseOptions()
 var store = ConfigStore(path: options.configPath)

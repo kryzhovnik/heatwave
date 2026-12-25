@@ -1,0 +1,4 @@
+wake: problem 14:46, long queue. pressure: normal. thermal: nominal.
+queue suite: running "Fixes" (web app, 2 min of about 5). Waiting: 1) "Year search", branch onboarding-year, web app, full run; 2) "Course build", branch conditionals, web app, full run. Expected wait of the last: 11 min. onboarding-year and conditionals merge cleanly.
+sessions: "Fixes" busy; "Year search" idle; "Course build" idle.
+journal: empty. user_rules: none.

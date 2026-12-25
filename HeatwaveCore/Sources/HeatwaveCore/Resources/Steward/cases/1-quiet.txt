@@ -1,0 +1,5 @@
+wake: timer 14:10. pressure: normal. thermal: nominal. swap 2.1 GB.
+findings: none new. queue suite: free.
+sessions: "Course build" busy; "Chat prototype" idle.
+known: dev server :4235 (owner "Chat prototype", 3 h, 210 MB, last request 2 min ago).
+journal: empty. user_rules: none.

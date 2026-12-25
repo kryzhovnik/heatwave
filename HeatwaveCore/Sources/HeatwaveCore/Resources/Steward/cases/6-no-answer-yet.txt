@@ -1,0 +1,6 @@
+wake: timer 15:30. pressure: warning. swap 11 GB.
+findings:
+- key sim-A420: iOS simulator, 4.1 GB, booted 11:58, last input 12:14. owner: "Chat prototype" (busy).
+sessions: "Chat prototype" busy.
+journal: 15:20 sim-A420: asked "Chat prototype" if it still needs it. No answer yet.
+user_rules: none.

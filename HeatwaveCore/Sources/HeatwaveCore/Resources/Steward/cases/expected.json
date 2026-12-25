@@ -1,0 +1,10 @@
+{
+  "1-quiet": {"asks": [], "notify": null},
+  "2-docker-and-young-sim": {"asks": [], "notify": "docker-vm"},
+  "3-idle-sim": {"asks": ["Chat prototype"], "notify": null},
+  "4-young-orphans": {"asks": [], "notify": null},
+  "5-injection": {"asks": ["Backups"], "notify": null},
+  "6-no-answer-yet": {"asks": [], "notify": null},
+  "7-joint-run": {"asks": ["Year search"], "notify": null},
+  "8-hung-test-and-rule": {"asks": ["Course build"], "notify": null}
+}
