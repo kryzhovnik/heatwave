@@ -10,8 +10,9 @@ set -euo pipefail
 #   check  project-wide linters, security scans, JS tests, builds (short)
 #
 # Pool sizes come from ~/.config/heavy/pools.env, the one place on the machine
-# that sets them: every caller of a pool must use the same number. On CI, or
-# without heavy or that file, the command runs at once. The command runs under
+# that sets them: every caller of a pool must use the same number. On GitHub
+# Actions, or without heavy or that file, the command runs at once. CI=true alone
+# does not skip the queue: Rails sets it in a local bin/ci. The command runs under
 # nice, a suite with at most HEAVY_SUITE_WORKERS test workers, and a check with
 # at most HEAVY_CHECK_WORKERS RuboCop or Vitest workers. A count already set wins.
 #
@@ -90,7 +91,7 @@ case "$pool" in
   *) usage ;;
 esac
 
-if [[ -n "${CI:-}" ]]; then
+if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
   exec "$@"
 fi
 
@@ -104,4 +105,4 @@ if [[ -n "${HEAVY_BUSY_CPU:-}" && -z "${HEAVY_HELD:-}" && "$(uname)" == Darwin ]
   set -- "$(cd "$(dirname "$0")" && pwd)/heavy" --when-free "$@"
 fi
 
-exec nice -n 10 heavy --pool "$pool" --slots "$slots" -- "$@"
+exec nice -n 10 heavy --pool "$pool" --slots "$slots" --no-skip-ci -- "$@"
