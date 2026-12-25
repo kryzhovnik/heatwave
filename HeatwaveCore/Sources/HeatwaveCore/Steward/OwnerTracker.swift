@@ -51,14 +51,14 @@ public struct OwnerTracker: Sendable {
         for process in new {
             if process.name == Ancestry.claudeName {
                 guard !ignoring.contains(process.pid) else { continue }
-                owners[process.identity] = ProcessOwner(claude: process.identity, sessionID: nil, evidence: .ancestry)
+                owners[process.identity] = ProcessOwner(claude: process.identity, sessionID: nil)
                 continue
             }
             if let parent = current[process.ppid] ?? known[process.ppid], parent.startMicros <= process.startMicros,
                let owner = owners[parent] {
                 owners[process.identity] = owner
             } else if process.uid == userID, !Self.isApp(process), let id = details.claudeSessionID(pid: process.pid) {
-                owners[process.identity] = ProcessOwner(claude: nil, sessionID: id, evidence: .environment)
+                owners[process.identity] = ProcessOwner(claude: nil, sessionID: id)
             }
         }
         for (pid, identity) in known where current[pid] != identity { owners[identity] = nil }
@@ -74,41 +74,45 @@ public struct OwnerTracker: Sendable {
     /// The owner of a caller that the log follower resolved.
     public func owner(of caller: Ancestry.Caller) -> ProcessOwner? {
         if let pid = caller.claudePID, let claude = known[pid] {
-            return ProcessOwner(claude: claude, sessionID: nil, evidence: .ancestry)
+            return ProcessOwner(claude: claude, sessionID: nil)
         }
-        return caller.sessionID.map { ProcessOwner(claude: nil, sessionID: $0, evidence: .environment) }
+        return caller.sessionID.map { ProcessOwner(claude: nil, sessionID: $0) }
     }
 }
 
 /// The sessions of this Mac and the last known names of the ended ones.
 public struct SessionBook: Sendable, Equatable {
     public private(set) var live: [ClaudeSession] = []
+    private var isLoaded = false
     private var byProcess: [ProcessIdentity: ClaudeSession] = [:]
     private var byID: [String: ClaudeSession] = [:]
+    private var processByID: [String: ProcessIdentity] = [:]
 
     public init() {}
 
     /// `identity` gives the running process of a pid.
     public mutating func update(_ sessions: [ClaudeSession], identity: (Int32) -> ProcessIdentity?) {
+        isLoaded = true
         live = sessions.filter { $0.pid != nil }
         for session in sessions {
             byID[session.id] = session
-            if let pid = session.pid, let process = identity(pid) { byProcess[process] = session }
+            guard let pid = session.pid, let process = identity(pid) else { continue }
+            byProcess[process] = session
+            processByID[session.id] = process
         }
     }
 
-    /// `running`: the processes of the latest sample.
+    /// `running`: the processes of the latest sample. Only a session that Heatwave saw
+    /// alive can be `ended`: one it never saw may have a new ID (`/clear` gives one).
     public func state(of owner: ProcessOwner?, running: Set<ProcessIdentity>) -> Finding.Owner {
-        guard let owner else { return .unknown }
-        let known = owner.claude.flatMap { byProcess[$0] } ?? owner.sessionID.flatMap { byID[$0] }
+        guard let owner, isLoaded else { return .unknown }
+        let claude = owner.claude ?? owner.sessionID.flatMap { processByID[$0] }
+        let known = claude.flatMap { byProcess[$0] } ?? owner.sessionID.flatMap { byID[$0] }
         // A session resumed in a new process keeps its ID.
         if let id = known?.id ?? owner.sessionID, let session = live.first(where: { $0.id == id }) {
             return .session(session)
         }
-        if let claude = owner.claude {
-            // Runs, but Claude Code does not list it (yet).
-            return running.contains(claude) ? .unknown : .ended(known?.name ?? "a session that ended")
-        }
-        return known.map { .ended($0.name) } ?? .ended("session \(owner.sessionID?.prefix(8) ?? "")")
+        if let claude { return running.contains(claude) ? .unknown : .ended(known?.name ?? "a session that ended") }
+        return known.map { .ended($0.name) } ?? .unknown
     }
 }

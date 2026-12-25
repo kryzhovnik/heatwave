@@ -41,6 +41,7 @@ struct FakeDetails: ProcessDetailReader {
     var directories: [Int32: String] = [:]
     var ports: [Int32: [Int]] = [:]
     var apps: [Int32: Int32] = [:]
+    var machineRunners: Set<String> = []
 
     func parent(pid: Int32) -> Int32? { parents[pid] }
     func name(pid: Int32) -> String? { names[pid] }
@@ -49,6 +50,10 @@ struct FakeDetails: ProcessDetailReader {
     func workingDirectory(pid: Int32) -> String? { directories[pid] }
     func listeningPorts(pid: Int32) -> [Int] { ports[pid] ?? [] }
     func responsible(pid: Int32) -> Int32? { apps[pid] }
+    func mainExecutable(ofApp bundle: String) -> String? {
+        "\(bundle)/Contents/MacOS/\((bundle as NSString).lastPathComponent.replacingOccurrences(of: ".app", with: ""))"
+    }
+    func canRunVirtualMachines(executable: String) -> Bool { machineRunners.contains(executable) }
 }
 
 struct FakeGit: GitReader {
@@ -93,14 +98,14 @@ struct FakeGit: GitReader {
 
     @Test func theLastUseAndTheOwnerComeFromTheRequests() throws {
         var tracker = SimulatorTracker()
-        let owner = ProcessOwner(claude: ProcessIdentity(pid: 7, startMicros: 1), sessionID: nil, evidence: .ancestry)
+        let owner = ProcessOwner(claude: ProcessIdentity(pid: 7, startMicros: 1), sessionID: nil)
         let requests = try recorded().filter { $0.udid == device }
         for request in requests { tracker.record(request, owner: request.pid == 44247 ? owner : nil) }
         let boot = try #require(requests.last { $0.isBoot })
         let launchd = ProcessIdentity(pid: 9, startMicros: UInt64(boot.date.timeIntervalSince1970 * 1e6) + 500_000)
         let use = tracker.use(of: SimDevice(udid: device, name: nil, launchd: launchd))
         // The last boot had no owner; the session that used the device after it is one.
-        #expect(use.bootOwner == nil && use.owner == owner)
+        #expect(use.booter == nil && use.owner == owner)
         #expect(use.lastPeer == "simctl")
         #expect(use.lastUse == requests.last { $0.isUse }?.date)
     }
@@ -139,7 +144,7 @@ struct FakeGit: GitReader {
         var tracker = OwnerTracker()
         let server = Facts.process(30, "node")
         tracker.update([server, Facts.process(31, "node")], details: FakeDetails(sessions: [30: "abc"]), userID: Facts.user)
-        #expect(tracker.owners[server.identity] == ProcessOwner(claude: nil, sessionID: "abc", evidence: .environment))
+        #expect(tracker.owners[server.identity] == ProcessOwner(claude: nil, sessionID: "abc"))
         #expect(tracker.owners.count == 1)
     }
 
@@ -170,7 +175,7 @@ struct FakeGit: GitReader {
         let old = Facts.process(10, "claude"), new = Facts.process(11, "claude", age: 1)
         var book = SessionBook()
         book.update([Facts.session(10, "Chat", id: "s1")]) { _ in old.identity }
-        let owner = ProcessOwner(claude: old.identity, sessionID: nil, evidence: .ancestry)
+        let owner = ProcessOwner(claude: old.identity, sessionID: nil)
         #expect(book.state(of: owner, running: [old.identity]) == .session(Facts.session(10, "Chat", id: "s1")))
         book.update([]) { _ in nil }
         #expect(book.state(of: owner, running: []) == .ended("Chat"))
@@ -217,7 +222,7 @@ struct FakeGit: GitReader {
         let device = SimDevice(udid: "A4200FF0-310D-4502-927A-49E8BCF93C15", name: "Phone", launchd: launchd.identity)
         input.simulators = [device]
         var use = SimulatorTracker.Use()
-        use.bootOwner = ProcessOwner(claude: claude.identity, sessionID: nil, evidence: .ancestry)
+        use.booter = ProcessOwner(claude: claude.identity, sessionID: nil)
         use.lastUse = lastUse.map { Facts.now.addingTimeInterval(-$0 * 60) }
         input.simulatorUses = [device.udid: use]
         return FindingRules.evaluate(input, limits: limits).first
@@ -268,7 +273,9 @@ struct FakeGit: GitReader {
         var facts = input([claude, shell, test], sessions: [Facts.session(10, "Build")])
         var wrapper = ProcessDetails(command: "/bin/zsh -c source ~/.claude/shell-snapshots/x.sh")
         wrapper.isSessionShell = true
-        facts.details = [shell.identity: wrapper, test.identity: ProcessDetails(command: "bin/rails test", directory: "/code/app")]
+        var command = ProcessDetails(command: "bin/rails test", directory: "/code/app")
+        command.isSessionCommand = true
+        facts.details = [shell.identity: wrapper, test.identity: command]
         #expect(FindingRules.evaluate(facts, limits: limits).isEmpty)
         for _ in 0..<3 { facts.commands.record("bin/rails test", seconds: 10) }
         let hung = try #require(FindingRules.evaluate(facts, limits: limits).first)
@@ -355,7 +362,6 @@ struct FakeGit: GitReader {
         tracker.update(Facts.snapshot([process(12.1)], at: 180), idlePercent: 1)
         let activity = tracker.activity[process(0).identity]
         #expect(activity?.lastActive == Facts.now.addingTimeInterval(60))
-        #expect(activity?.idleSeconds(now: Facts.now.addingTimeInterval(180)) == 120)
     }
 
     @Test func theUsualDurationIsTheMedian() {

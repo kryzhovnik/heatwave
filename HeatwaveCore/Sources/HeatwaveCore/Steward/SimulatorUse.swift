@@ -65,16 +65,15 @@ public struct SimulatorRequest: Codable, Sendable, Equatable {
 public struct SimulatorTracker: Sendable {
     public struct Use: Sendable, Equatable {
         public var bootDate: Date?
-        public var bootOwner: ProcessOwner?
-        /// The session that used the device last, when the boot has no owner.
-        public var userOwner: ProcessOwner?
+        public var booter: ProcessOwner?
+        public var lastUser: ProcessOwner?
         /// The last command to the device; a lower bound of its last use. Nil: unknown.
         public var lastUse: Date?
         public var lastPeer: String?
 
         public init() {}
 
-        public var owner: ProcessOwner? { bootOwner ?? userOwner }
+        public var owner: ProcessOwner? { lastUser ?? booter }
     }
 
     public private(set) var uses: [String: Use] = [:]
@@ -86,9 +85,9 @@ public struct SimulatorTracker: Sendable {
         if request.isBoot {
             use = Use()
             use.bootDate = request.date
-            use.bootOwner = owner
+            use.booter = owner
         } else if request.isUse, let owner {
-            use.userOwner = owner
+            use.lastUser = owner
         }
         if request.isUse, request.date >= use.lastUse ?? .distantPast {
             use.lastUse = request.date
@@ -111,10 +110,10 @@ public struct SimulatorTracker: Sendable {
         let booted = Date(timeIntervalSince1970: Double(device.launchd.startMicros) / 1e6)
         var use = uses[device.udid] ?? Use()
         // `launchd_sim` starts within seconds of the request.
-        if let date = use.bootDate, abs(date.timeIntervalSince(booted)) > 60 { use.bootOwner = nil }
+        if let date = use.bootDate, abs(date.timeIntervalSince(booted)) > 60 { use.booter = nil }
         if let last = use.lastUse, last < booted.addingTimeInterval(-60) {
             use.lastUse = nil
-            use.userOwner = nil
+            use.lastUser = nil
         }
         return use
     }

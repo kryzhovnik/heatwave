@@ -5,6 +5,7 @@ import Foundation
 public struct HeavyQueue: Codable, Sendable, Equatable {
     public struct Job: Codable, Sendable, Equatable {
         public var pid: Int32
+        public var process: ProcessIdentity?
         public var command: String
         /// Seconds since the job started to run or to wait.
         public var seconds: Double
@@ -16,10 +17,11 @@ public struct HeavyQueue: Codable, Sendable, Equatable {
         public var usualSeconds: Double?
 
         public init(
-            pid: Int32, command: String, seconds: Double, directory: String? = nil, branch: String? = nil,
+            pid: Int32, process: ProcessIdentity? = nil, command: String, seconds: Double, directory: String? = nil, branch: String? = nil,
             repository: String? = nil, owner: Finding.Owner = .unknown, usualSeconds: Double? = nil
         ) {
             self.pid = pid
+            self.process = process
             self.command = command
             self.seconds = seconds
             self.directory = directory
@@ -93,7 +95,7 @@ public struct HeavyQueue: Codable, Sendable, Equatable {
         let options = arguments.prefix { $0 != "--" }
         guard !options.contains("--status"), options.count < arguments.count,
               let index = options.firstIndex(of: "--pool"), index + 1 < options.endIndex else { return nil }
-        return (options[index + 1], arguments[(options.count + 1)...].joined(separator: " "))
+        return (options[index + 1], CommandLineText.text(Array(arguments[(options.count + 1)...])))
     }
 
     /// Median run time by `pool` + `directory` + command, from `log.jsonl`.
@@ -108,7 +110,7 @@ public struct HeavyQueue: Codable, Sendable, Equatable {
         var runs: [String: [Double]] = [:]
         for line in log.split(separator: "\n") {
             guard let row = try? JSONDecoder().decode(Row.self, from: Data(line.utf8)) else { continue }
-            runs[key(pool: row.pool, command: row.command), default: []].append(row.ran_ms / 1000)
+            runs[key(pool: row.pool, command: CommandLineText.text(row.command)), default: []].append(row.ran_ms / 1000)
         }
         return runs.mapValues { $0.sorted()[$0.count / 2] }
     }
@@ -129,12 +131,14 @@ public struct HeavyQueue: Codable, Sendable, Equatable {
         let held = parseStatus(status)
         func job(pid: Int32, seconds: Double, command: String, process: ProcessSample?) -> Job {
             Job(
-                pid: pid, command: command, seconds: seconds, directory: directory(pid),
+                pid: pid, process: process?.identity, command: command, seconds: seconds, directory: directory(pid),
                 owner: process.map(owner) ?? .unknown, usualSeconds: usual[key(pool: pool, command: command)]
             )
         }
         let running = held.map { slot in
-            job(pid: slot.pid, seconds: slot.seconds, command: slot.command, process: heavies.first { $0.process.pid == slot.pid }?.process)
+            let heavy = heavies.first { $0.process.pid == slot.pid }
+            let command = heavy.flatMap { Self.pool(ofArguments: $0.arguments)?.command } ?? CommandLineText.text(slot.command)
+            return job(pid: slot.pid, seconds: slot.seconds, command: command, process: heavy?.process)
         }
         let holders = Set(held.map(\.pid))
         var waiting = heavies.filter { !holders.contains($0.process.pid) }

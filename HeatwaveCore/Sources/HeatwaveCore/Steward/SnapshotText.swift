@@ -59,7 +59,7 @@ public enum SnapshotText {
         } else {
             lines.append("findings:")
             for finding in findings.prefix(findingLimit) {
-                lines.append("- key \(finding.key): \(finding.text) owner: \(owner(finding.owner)).")
+                lines.append("- key \(finding.key): \(finding.text) owner: \(owner(finding.owner)).\(button(finding))")
             }
             if findings.count > findingLimit { lines.append("- and \(findings.count - findingLimit) smaller ones.") }
         }
@@ -77,6 +77,13 @@ public enum SnapshotText {
         lines.append("user_rules: " + (rules.isEmpty ? "none." : ""))
         lines += rules.map { "- \($0)" }
         return lines.joined(separator: "\n")
+    }
+
+    /// The user reads the steward's text next to this button, so both must name one thing.
+    private static func button(_ finding: Finding) -> String {
+        if case .session = finding.owner { return "" }
+        guard finding.kind != .problem, let action = finding.action else { return "" }
+        return " button: \"\(FindingRules.clean(action.title))\"."
     }
 
     static func owner(_ owner: Finding.Owner) -> String {

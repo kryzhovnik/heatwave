@@ -16,6 +16,7 @@ public struct FactInput: Sendable {
     /// Arguments, directory and ports of the processes that a rule may name.
     public var details: [ProcessIdentity: ProcessDetails] = [:]
     public var commands = CommandHistory()
+    public var awake = AwakeTime()
     public var queues: [HeavyQueue] = []
     /// Problems of Heatwave's own rules.
     public var problems: [Problem] = []
@@ -27,12 +28,13 @@ public struct ProcessDetails: Codable, Sendable, Equatable {
     public var command: String
     public var directory: String?
     public var ports: [Int]
-    /// The app responsible for a helper process.
+    /// The app that takes this process along when it quits.
     public var app: ProcessSample?
     /// The shell in which a session runs a command: the command is its child.
     public var isSessionShell = false
-    /// Started by a session, so its duration counts for `CommandHistory`.
-    public var ownedCommand = false
+    /// Started by such a shell. A tool server of the session is not: it waits for work and
+    /// has no usual duration.
+    public var isSessionCommand = false
 
     public init(command: String, directory: String? = nil, ports: [Int] = [], app: ProcessSample? = nil) {
         self.command = command
@@ -142,13 +144,14 @@ public enum FindingRules {
             let members = input.processes.first { $0.identity == device.launchd }.map { tree.descendants(of: $0) } ?? []
             let bytes = memory(members)
             let cpu = members.compactMap(\.cpuPercent).reduce(0, +)
-            let young = minutes(input.now, booted) < limits.youngMinutes
-            let idle = use.lastUse.map { minutes(input.now, $0) }
+            let young = input.awake.seconds(from: booted, to: input.now) / 60 < limits.youngMinutes
+            let idle = use.lastUse.map { input.awake.idleSeconds(since: $0, now: input.now) / 60 }
             var ended = false
             if case .ended = owner { ended = true }
-            let unneeded = ended || (idle ?? 0) >= limits.idleMinutes
+            // Another session or the person may use what an ended session booted.
+            let unneeded = idle.map { $0 >= limits.idleMinutes } ?? ended
             let notable = !young && ((shortage(input) && unneeded) || (idle ?? 0) >= limits.unusedHours * 60)
-            let last = use.lastUse.map { "last command to it \(clock($0, now: input.now))" + (use.lastPeer.map { " (\($0))" } ?? "") }
+            let last = use.lastUse.map { "last command to it \(clock($0, now: input.now))" + (use.lastPeer.map { " (\($0))" } ?? "") + sleepNote($0, input) }
                 ?? "last use unknown"
             return Finding(
                 key: "sim-\(device.udid.prefix(4))", subject: "simulator \(device.displayName) \(device.udid)", kind: .simulator,
@@ -171,7 +174,7 @@ public enum FindingRules {
                 key: "queue-\(queue.pool)", subject: "queue \(queue.pool)", kind: .queue,
                 text: "long queue \(queue.pool): two runs of one repository wait, \(clean(pair.0.branch!)) and \(clean(pair.1.branch!)); "
                     + "see the queue line.",
-                owner: pair.0.owner, notable: true
+                owner: pair.0.owner, target: pair.0.process.flatMap { first in pair.1.process.map { .jointRun(first, $0) } }, notable: true
             )
         }
     }
@@ -197,7 +200,7 @@ public enum FindingRules {
         _ input: FactInput, _ limits: FindingLimits
     ) -> Finding? {
         let started = date(process.identity)
-        let age = minutes(input.now, started)
+        let age = input.awake.seconds(from: started, to: input.now) / 60
         let details = input.details[process.identity]
         let ports = Set(members.flatMap { input.details[$0.identity]?.ports ?? [] }).sorted()
         let command = details?.command ?? process.name
@@ -227,8 +230,17 @@ public enum FindingRules {
                 action: .kill(process.identity, name: process.name), notable: idle >= limits.unusedHours * 60
             )
         }
+        // Its session is not known, so nobody can be asked: like a process without an owner.
+        if owner == .unknown, idle >= limits.unusedHours * 60, bytes >= limits.minMemoryBytes {
+            return Finding(
+                key: "unused-\(process.pid)", subject: name, kind: .unused,
+                text: "PID \(process.pid) \"\(clean(command))\"\(place(details)), \(size(bytes)), running \(span(age)), \(lastCPU).",
+                owner: owner, memoryBytes: bytes, target: .process(process.identity),
+                action: .kill(process.identity, name: process.name), notable: true
+            )
+        }
         // Hung: no CPU in the whole tree, and far longer than this command usually runs.
-        guard idle >= limits.hungMinutes, let usual = input.commands.usualSeconds(command),
+        guard details?.isSessionCommand == true, idle >= limits.hungMinutes, let usual = input.commands.usualSeconds(command),
               age * 60 >= usual * limits.hungFactor else { return nil }
         return Finding(
             key: "hung-\(process.pid)", subject: name, kind: .hung,
@@ -252,14 +264,15 @@ public enum FindingRules {
         guard isMachine || unused else { return nil }
         let details = input.details[process.identity]
         let started = date(process.identity)
-        let app = details?.app ?? (process.path?.contains(".app/Contents/MacOS/") == true ? process : nil)
+        let app = details?.app
         let action: Problem.Action = app.map { .quit($0.identity, name: $0.name) } ?? .kill(process.identity, name: process.name)
         let what = isMachine
             ? "virtual machine\(app.map { " of \(clean($0.name))" } ?? "")"
-            : "\"\(clean(process.name))\""
+            : "\"\(clean(process.name))\"\(app.map { $0.identity == process.identity ? "" : " of \(clean($0.name))" } ?? "")"
         return Finding(
             key: isMachine ? "vm-\((app?.name ?? String(process.pid)).lowercased())" : "unused-\(process.pid)",
-            subject: isMachine ? "virtual machine \(app?.name ?? "")" : subject(process, details),
+            // Without an app nothing tells two machines apart after a restart.
+            subject: isMachine ? "virtual machine \(app?.name ?? "PID \(process.pid)")" : subject(process, details),
             kind: isMachine ? .virtualMachine : .unused,
             text: "\(what), PID \(process.pid), \(size(own)), started \(clock(started, now: input.now)), "
                 + lastActivity([process], input) + (isMachine ? ", what runs in it is unknown." : "."),
@@ -282,18 +295,25 @@ public enum FindingRules {
     }
 
     private static func idleSeconds(_ members: [ProcessSample], _ input: FactInput) -> Double {
-        members.map { input.activity[$0.identity]?.idleSeconds(now: input.now) ?? 0 }.min() ?? 0
+        members.map { member in
+            input.activity[member.identity].map { input.awake.idleSeconds(since: $0.idleSince, now: input.now) } ?? 0
+        }.min() ?? 0
     }
 
     private static func lastActivity(_ members: [ProcessSample], _ input: FactInput) -> String {
         let all = members.compactMap { input.activity[$0.identity] }
         guard let since = all.map(\.since).min() else { return "CPU use unknown" }
-        if let last = all.compactMap(\.lastActive).max() { return "last CPU use \(clock(last, now: input.now))" }
-        return "no CPU use since \(clock(since, now: input.now)), when Heatwave began to watch it"
+        if let last = all.compactMap(\.lastActive).max() { return "last CPU use \(clock(last, now: input.now))" + sleepNote(last, input) }
+        return "no CPU use since \(clock(since, now: input.now)), when Heatwave began to watch it" + sleepNote(since, input)
+    }
+
+    /// The reader of the snapshot computes with clock times, where a night looks idle.
+    private static func sleepNote(_ start: Date, _ input: FactInput) -> String {
+        let slept = input.awake.slept(from: start, to: input.now) / 60
+        return slept >= 5 ? " (the Mac slept \(span(slept)) since then)" : ""
     }
 
     static func date(_ identity: ProcessIdentity) -> Date { Date(timeIntervalSince1970: Double(identity.startMicros) / 1e6) }
-    static func minutes(_ now: Date, _ date: Date) -> Double { now.timeIntervalSince(date) / 60 }
 
     /// "4.1 GB", "210 MB".
     public static func size(_ bytes: UInt64) -> String {

@@ -13,8 +13,12 @@ public protocol ProcessDetailReader: Sendable {
     func claudeSessionID(pid: Int32) -> String?
     func workingDirectory(pid: Int32) -> String?
     func listeningPorts(pid: Int32) -> [Int]
-    /// The app that macOS holds responsible for a helper process (a virtual machine).
+    /// The app that macOS holds responsible for a process. For a command in a terminal it
+    /// is the terminal, so alone it does not tell whose process it is.
     func responsible(pid: Int32) -> Int32?
+    func mainExecutable(ofApp bundle: String) -> String?
+    /// macOS lets only a program with the virtualization entitlement start a machine.
+    func canRunVirtualMachines(executable: String) -> Bool
 }
 
 public protocol ClaudeSessionReader: Sendable {

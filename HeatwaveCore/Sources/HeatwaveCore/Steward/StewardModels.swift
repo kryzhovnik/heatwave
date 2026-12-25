@@ -41,24 +41,15 @@ public struct ClaudeSession: Codable, Sendable, Equatable {
     }
 }
 
-/// Which Claude session started a process, and how Heatwave knows.
 public struct ProcessOwner: Codable, Sendable, Equatable {
-    public enum Evidence: String, Codable, Sendable {
-        /// The process descends from the session's `claude` process.
-        case ancestry
-        /// `CLAUDE_CODE_SESSION_ID` in its environment: a detached process keeps it.
-        case environment
-    }
-
-    /// The session's `claude` process; nil when only the environment names the session.
+    /// The session's `claude` process, above this one; nil when only the environment
+    /// names the session (`CLAUDE_CODE_SESSION_ID`, which a detached process keeps).
     public var claude: ProcessIdentity?
     public var sessionID: String?
-    public var evidence: Evidence
 
-    public init(claude: ProcessIdentity?, sessionID: String?, evidence: Evidence) {
+    public init(claude: ProcessIdentity?, sessionID: String?) {
         self.claude = claude
         self.sessionID = sessionID
-        self.evidence = evidence
     }
 }
 
@@ -108,6 +99,8 @@ public struct Finding: Codable, Sendable, Equatable {
     public enum Target: Codable, Sendable, Equatable {
         case process(ProcessIdentity)
         case simulator(SimDevice)
+        /// Two waiting `heavy` commands that could be one run.
+        case jointRun(ProcessIdentity, ProcessIdentity)
     }
 
     /// Names the finding in questions and in the journal; no age or number that changes.

@@ -266,7 +266,7 @@ final class FakeRunner: StewardRunner {
 }
 
 struct FakeReaders: ClaudeSessionReader, MemoryPressureReader, HeavyQueueReader {
-    var list: [ClaudeSession] = []
+    var list: [ClaudeSession]? = []
     var calls = Counter()
     func sessions(claudePath: String?) -> [ClaudeSession]? { calls.add(); return list }
     func pressure() -> MemoryPressure? { calls.add(); return .warning }

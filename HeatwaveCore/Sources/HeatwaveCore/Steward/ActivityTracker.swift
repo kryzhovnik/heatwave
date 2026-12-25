@@ -13,8 +13,7 @@ public struct ActivityTracker: Sendable {
             self.lastActive = lastActive
         }
 
-        /// How long the process did nothing, at least.
-        public func idleSeconds(now: Date) -> Double { now.timeIntervalSince(lastActive ?? since) }
+        public var idleSince: Date { lastActive ?? since }
     }
 
     public private(set) var activity: [ProcessIdentity: Activity] = [:]
@@ -76,29 +75,50 @@ public struct CommandHistory: Codable, Sendable, Equatable {
 public enum CommandLineText {
     static let limit = 400
     static let hidden = "***"
-    private static let secretWords = ["secret", "token", "password", "passwd", "pwd", "apikey", "api-key", "api_key", "auth", "credential", "private", "access-key", "access_key"]
+    private static let secretWords = [
+        "secret", "token", "password", "passwd", "pwd", "api-?_?key", "auth", "credential", "private", "access-?_?key",
+    ].joined(separator: "|")
+
+    private static func pattern(_ text: String) -> NSRegularExpression {
+        try! NSRegularExpression(pattern: text, options: .caseInsensitive)
+    }
+
+    private static let secretName = pattern("^[^\\s]*(?:\(secretWords))[^\\s]*$")
+    /// Applied to the whole line, so they also find secrets in the text of a `sh -c`.
+    private static let hiding: [(NSRegularExpression, String)] = [
+        // redis://user:pass@host
+        (pattern("://[^/\\s@]+@"), "://\(hidden)@"),
+        (pattern("(authorization[\"']?(?:=|:\\s*)[\"']?)(?:(?:bearer|basic|digest|token|negotiate)\\s+)?[^\\s\"']+"), "$1\(hidden)"),
+        (pattern("\\b(bearer)\\s+[^\\s\"']+"), "$1 \(hidden)"),
+        (pattern("([\\w-]*(?:\(secretWords))[\\w-]*[\"']?(?:=|:\\s*))(?:\"[^\"]*\"|'[^']*'|[^\\s\"'&;]+)"), "$1\(hidden)"),
+        (pattern("((?:^|\\s)--?[\\w-]*(?:\(secretWords))[\\w-]*\\s+)[^-\\s]\\S*"), "$1\(hidden)"),
+    ]
+
+    /// For a command that is known only as one string, such as a line of a log.
+    public static func text(_ commandLine: String) -> String {
+        text(commandLine.split(separator: " ").map(String.init))
+    }
 
     public static func text(_ arguments: [String]) -> String {
+        // Values with spaces are whole only here, before the arguments are joined.
         var hideNext = false
         let words = arguments.map { argument -> String in
             let isFlag = argument.hasPrefix("-")
-            defer { hideNext = isFlag && !argument.contains("=") && isSecret(argument) }
+            defer { hideNext = isFlag && !argument.contains("=") && matches(secretName, argument) }
             if hideNext, !isFlag { return hidden }
-            if let equals = argument.firstIndex(of: "="), isSecret(String(argument[..<equals])) {
+            if let equals = argument.firstIndex(of: "="), matches(secretName, String(argument[..<equals])) {
                 return argument[...equals] + hidden
             }
-            return withoutUserInfo(argument)
+            return argument
         }
-        return String(words.joined(separator: " ").split(separator: " ").joined(separator: " ").prefix(limit))
+        var line = words.joined(separator: " ").split(separator: " ").joined(separator: " ")
+        for (pattern, template) in hiding {
+            line = pattern.stringByReplacingMatches(in: line, range: NSRange(line.startIndex..., in: line), withTemplate: template)
+        }
+        return String(line.prefix(limit))
     }
 
-    private static func isSecret(_ name: String) -> Bool {
-        let name = name.lowercased()
-        return secretWords.contains { name.contains($0) }
-    }
-
-    /// `redis://user:pass@host` without `user:pass`; also inside a longer argument.
-    private static func withoutUserInfo(_ text: String) -> String {
-        text.replacing(#/:\/\/[^\/\s@]+@/#, with: "://\(hidden)@")
+    private static func matches(_ pattern: NSRegularExpression, _ text: String) -> Bool {
+        pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 }

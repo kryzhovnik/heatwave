@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Security
 
 /// Runs a short command and returns its output; nil when it fails or takes too long.
 enum Command {
@@ -198,6 +199,18 @@ public struct SystemProcessDetailReader: ProcessDetailReader {
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else { return nil }
         let result = unsafeBitCast(symbol, to: Function.self)(pid)
         return result > 0 && result != pid ? result : nil
+    }
+
+    public func mainExecutable(ofApp bundle: String) -> String? { Bundle(path: bundle)?.executablePath }
+
+    public func canRunVirtualMachines(executable: String) -> Bool {
+        var code: SecStaticCode?
+        var information: CFDictionary?
+        guard SecStaticCodeCreateWithPath(URL(filePath: executable) as CFURL, [], &code) == errSecSuccess, let code,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              let entitlements = (information as? [String: Any])?[kSecCodeInfoEntitlementsDict as String] as? [String: Any]
+        else { return false }
+        return entitlements["com.apple.security.virtualization"] as? Bool == true
     }
 }
 

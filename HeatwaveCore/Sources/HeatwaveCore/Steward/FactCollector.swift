@@ -33,6 +33,7 @@ public struct FactCollector: Sendable {
 
     private let readers: FactReaders
     private var details: [ProcessIdentity: (name: String, details: ProcessDetails)] = [:]
+    private var awake = AwakeTime()
     private var lastSeen: Date?
 
     public init(readers: FactReaders = FactReaders()) { self.readers = readers }
@@ -40,30 +41,39 @@ public struct FactCollector: Sendable {
     /// On every sample: finds the owner of each new process while it is young.
     /// `ignoring`: the `claude` processes Heatwave started.
     public mutating func observe(_ snapshot: Snapshot, ignoring: Set<Int32>, userID: UInt32) {
+        awake.observe(snapshot)
         owners.update(snapshot.processes, details: readers.details, ignoring: ignoring, userID: userID)
         var present: Set<ProcessIdentity> = []
-        for process in snapshot.processes {
+        let byPID = Self.byPID(snapshot)
+        // Parents first: a command learns from its parent that a shell started it.
+        for process in snapshot.processes.sorted(by: { $0.startMicros < $1.startMicros }) {
             guard owners.owners[process.identity] != nil, process.name != Ancestry.claudeName else { continue }
             present.insert(process.identity)
             // `exec` keeps the identity and changes the name.
-            if details[process.identity]?.name != process.name { readDetails(process) }
+            if details[process.identity]?.name != process.name { readDetails(process, parent: byPID[process.ppid]) }
         }
         for (identity, entry) in details where !present.contains(identity) {
             // Seen running until the previous sample.
-            if let lastSeen, !entry.details.isSessionShell, entry.details.ownedCommand {
-                commands.record(entry.details.command, seconds: max(1, lastSeen.timeIntervalSince(FindingRules.date(identity))))
+            if let lastSeen, entry.details.isSessionCommand {
+                commands.record(entry.details.command, seconds: max(1, awake.seconds(from: FindingRules.date(identity), to: lastSeen)))
             }
             details[identity] = nil
         }
         lastSeen = snapshot.date
     }
 
-    private mutating func readDetails(_ process: ProcessSample, owned: Bool = true) {
+    private static func byPID(_ snapshot: Snapshot) -> [Int32: ProcessSample] {
+        Dictionary(snapshot.processes.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private mutating func readDetails(_ process: ProcessSample, parent: ProcessSample?) {
         let arguments = readers.details.arguments(pid: process.pid) ?? [process.name]
         let command = CommandLineText.text(arguments)
         var entry = ProcessDetails(command: command, directory: readers.details.workingDirectory(pid: process.pid))
         entry.isSessionShell = command.contains("/.claude/shell-snapshots/")
-        entry.ownedCommand = owned
+        // The shell itself becomes the command when it ends with `exec`.
+        let starters = [details[process.identity], parent.flatMap { details[$0.identity] }].compactMap { $0?.details }
+        entry.isSessionCommand = !entry.isSessionShell && starters.contains { $0.isSessionShell || $0.isSessionCommand }
         details[process.identity] = (process.name, entry)
     }
 
@@ -100,10 +110,11 @@ public struct FactCollector: Sendable {
         input.sessions = sessions
         input.activity = activity.activity
         input.commands = commands
+        input.awake = awake
         input.problems = problems
         for device in snapshot.simulators { input.simulatorUses[device.udid] = simulators.use(of: device) }
 
-        let byPID = Dictionary(snapshot.processes.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
+        let byPID = Self.byPID(snapshot)
         let minimum = FindingLimits(config).minMemoryBytes
         for process in snapshot.processes where process.uid == userID {
             if var entry = details[process.identity]?.details {
@@ -114,12 +125,33 @@ public struct FactCollector: Sendable {
                     command: CommandLineText.text(readers.details.arguments(pid: process.pid) ?? [process.name]),
                     directory: nil
                 )
-                entry.app = readers.details.responsible(pid: process.pid).flatMap { byPID[$0] }
+                entry.app = app(of: process, byPID)
                 input.details[process.identity] = entry
             }
         }
         input.queues = ["suite", "check"].compactMap { queue(pool: $0, snapshot, input) }
         return input
+    }
+
+    /// The app whose Quit ends this process: its own, or the one it is a part of. A command
+    /// in a terminal, or a tool from inside another app's bundle, has none.
+    private func app(of process: ProcessSample, _ byPID: [Int32: ProcessSample]) -> ProcessSample? {
+        let bundle = process.path.flatMap(Self.bundle)
+        if let bundle, process.path == readers.details.mainExecutable(ofApp: bundle) { return process }
+        guard let app = readers.details.responsible(pid: process.pid).flatMap({ byPID[$0] }),
+              let appBundle = app.path.flatMap(Self.bundle), app.path == readers.details.mainExecutable(ofApp: appBundle) else { return nil }
+        if bundle == appBundle { return app }
+        // A machine is a process of macOS, outside every app.
+        guard process.name == FindingRules.virtualMachineName else { return nil }
+        let runsMachines = byPID.values.contains { part in
+            part.path.map { Self.bundle($0) == appBundle && readers.details.canRunVirtualMachines(executable: $0) } ?? false
+        }
+        return runsMachines ? app : nil
+    }
+
+    /// `/Applications/Docker.app` for everything inside it.
+    static func bundle(_ path: String) -> String? {
+        path.range(of: ".app/Contents/").map { String(path[..<$0.lowerBound]) + ".app" }
     }
 
     private func queue(pool: String, _ snapshot: Snapshot, _ input: FactInput) -> HeavyQueue? {

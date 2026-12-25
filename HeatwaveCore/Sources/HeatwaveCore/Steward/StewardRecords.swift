@@ -76,7 +76,7 @@ public enum OutcomeRules {
             if age >= questionMinutes * 60, let last = input.simulatorUses[device.udid]?.lastUse, last > decision.date {
                 return (.falseAlarm, "the simulator was used again at \(FindingRules.clock(last, now: input.now))")
             }
-        case nil:
+        case .jointRun, nil:
             break
         }
         if age >= questionMinutes * 60, decision.kind == .ask, decision.replied != nil {
