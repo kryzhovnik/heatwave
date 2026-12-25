@@ -56,6 +56,7 @@ struct StewardView: View {
         case .starting: "Starting"
         case .idle: "Idle"
         case .thinking: "Thinking"
+        case let .paused(until): "Paused until \(time(until))"
         case let .waiting(until): until == .distantFuture ? "Not running" : "Failed, next try \(time(until))"
         }
         return now + " · " + (state.lastGoodRun.map { "last good run \(time($0))" } ?? "no good run yet")
@@ -92,6 +93,7 @@ struct StewardView: View {
                     button("Generalize", .generalize, help: "Make rules from the use cases; later this starts by itself")
                 }
             }
+            if let text = state.tooFewCases { note(text, color: .secondary) }
             ForEach(state.pending) { rule in
                 VStack(alignment: .leading, spacing: 4) {
                     note("New scenario: \(rule.text)", color: .primary)

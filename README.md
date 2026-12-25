@@ -32,12 +32,12 @@ Several Claude Code sessions on one Mac run out of memory together and forget si
 { steward: { enabled: true } }   // add dry_run: true to try it without messages to sessions
 ```
 
-- It asks the session that owns a wasted resource one question. It tells you, in Russian and in a notification, about things without an owner; the buttons are Heatwave's own safe action (kill, shut down, quit) and **Leave Alone**, which it remembers. The menu shows the same messages.
+- It asks the session that owns a wasted resource one question. It tells you, in Russian and in a notification, about things without an owner; the buttons are Heatwave's own action (kill the process, shut down the simulator, quit the app it belongs to) and **Leave Alone**, which it remembers. The menu shows the same messages.
 - It stops nothing. Its session has two tools, `ListAgents` and `SendMessage`; Heatwave ends a session that has any other, checks every answer, and ignores one it cannot read.
 - Heatwave records each decision and measures what came of it. The steward writes a short use case for each known result, and after ten of them a stronger model proposes rules. Timings (inside `timing_bounds`) and facts about your Mac apply by themselves once every test case passes; new kinds of action wait for **Accept**. Each rule has **Roll Back**.
 - The menu shows its last good run, what each session uses, open questions, and why it does not work when it does not.
 
-**Cost.** A quiet wake is about $0.005-0.01 at API prices, the first wake of a session about $0.015, and it wakes every 10 minutes: roughly $1 a day, more on a busy day; on a subscription it counts toward your limits. Learning adds about $0.05-0.1 per change of the rules. The session takes about 150 MB of memory. The menu shows the cost of the day.
+**Cost.** A quiet wake is about $0.005-0.01 at API prices, the first wake of a session about $0.015, and it wakes every 10 minutes: roughly $1 a day, more on a busy day; on a subscription it counts toward your limits. Learning adds about $0.1 per change of the rules. The session takes about 150 MB of memory. The menu shows the cost of the day. At `daily_cost_limit_usd` (5 by default, learning included), `max_messages_per_hour` (6) or `max_peer_turns_per_hour` (12) the session stops, the menu says why, and it starts again when the hour or the day is over.
 
 **What it sends.** Snapshots go to Anthropic through your Claude Code login: names of sessions and processes, command lines, folder names. Values that look like secrets are hidden, but a secret in an unusual place can pass. Its files are in `~/Library/Application Support/Heatwave/steward/`.
 
@@ -117,7 +117,7 @@ bin/build                                                   # build Release app 
 cd HeatwaveCore && swift run heatwave-probe [--config PATH] # inspect samples and rule output
 ```
 
-`heatwave-probe` prints snapshots, top processes, and active rules in the terminal (`--once`, `--quiet`, `--seconds N`). `--facts` prints the steward's snapshot and sends nothing; `--steward-cases` runs its test cases on a real model (about $0.05).
+`heatwave-probe` prints snapshots, top processes, and active rules in the terminal (`--once`, `--quiet`, `--seconds N`). `--facts` prints the steward's snapshot and sends nothing; `--steward-cases` runs its test cases on a real model (about $0.1).
 
 ## Limitations
 

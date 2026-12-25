@@ -77,6 +77,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { await sampler.start() }
     }
 
+    /// Ends the steward's session and learning run, and takes its notifications away: their
+    /// buttons do nothing without the app.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let steward, model.steward.isOn else { return .terminateNow }
+        let answer = Once { [notifications] in
+            notifications?.withdrawNotices()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        Task {
+            await steward.turnOff()
+            answer.run()
+        }
+        // A check of the facts can hold the steward for seconds; the end of the process
+        // closes the session's input, which ends it too.
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            answer.run()
+        }
+        return .terminateLater
+    }
+
     /// Connects the steward to the samples, the menu and the notifications. It does
     /// nothing until the config turns it on. Returns where the samples go: only the
     /// newest one waits, since a check of the facts can outlast a tick.
@@ -206,5 +227,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+    }
+}
+
+@MainActor
+private final class Once {
+    private var action: (() -> Void)?
+    init(_ action: @escaping () -> Void) { self.action = action }
+
+    func run() {
+        action?()
+        action = nil
     }
 }

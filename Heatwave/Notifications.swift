@@ -152,6 +152,10 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    func withdrawNotices() {
+        for identifier in notices.keys { withdraw(notice: identifier) }
+    }
+
     func withdraw(notice identifier: String) {
         guard notices.removeValue(forKey: identifier) != nil else { return }
         log.notice("withdraw \(identifier, privacy: .public)")

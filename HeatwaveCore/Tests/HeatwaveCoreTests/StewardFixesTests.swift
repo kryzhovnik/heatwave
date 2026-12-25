@@ -121,6 +121,61 @@ private let delivered = StewardEvent.toolResult(id: "t", failed: false)
         #expect(harness.outbox.withdrawn == harness.outbox.notices.map(\.identifier))
     }
 
+    @Test func aCancelledQuestionEndsItsProcess() async throws {
+        let launch = StewardLaunch(executable: "/bin/sh", arguments: ["-c", "echo $$ > \"$OUT\"; exec sleep 30"], environment: [
+            "OUT": FileManager.default.temporaryDirectory.appending(path: "steward-pid-\(getpid())").path,
+        ], directory: "/")
+        let question = Task { try await SystemStewardRunner().ask(launch, text: "x", timeout: 60) }
+        var pid: Int32?
+        for _ in 0..<200 where pid == nil {
+            try await Task.sleep(for: .milliseconds(10))
+            pid = (try? String(contentsOfFile: launch.environment["OUT"]!, encoding: .utf8)).flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        }
+        let child = try #require(pid)
+        question.cancel()
+        await #expect(throws: CancellationError.self) { try await question.value }
+        for _ in 0..<200 where kill(child, 0) == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(kill(child, 0) != 0)
+        try? FileManager.default.removeItem(atPath: launch.environment["OUT"]!)
+    }
+
+    @Test func aRunOfAnEarlierStewardChangesNothing() async throws {
+        let gate = DispatchSemaphore(value: 0), ended = Counter()
+        let runner = FakeRunner { _, _ in
+            gate.wait()
+            ended.add()
+            throw StewardFailure("late")
+        }
+        let harness = Harness(runner: runner)
+        let store = StewardStore(directory: harness.directory)
+        try store.prepare()
+        var rules = LearnedRules()
+        rules.pending = [.init(id: "r1", text: "x", cases: [])]
+        try store.save(rules)
+        await harness.tick(0)
+        await harness.steward.accept(rule: "r1")
+        await harness.settle { !runner.asked.isEmpty }
+        await harness.steward.turnOff()
+        await harness.tick(2)
+        gate.signal()
+        await harness.settle { ended.count == 1 }
+        try await Task.sleep(for: .milliseconds(50))
+        await harness.tick(4)
+        #expect(harness.outbox.state?.isOn == true)
+        #expect(harness.outbox.state?.learningNote == nil)
+    }
+
+    @Test func tooFewUseCasesShowInTheMenu() async throws {
+        let harness = Harness()
+        let store = StewardStore(directory: harness.directory)
+        try store.prepare()
+        var status = StewardStore.Status()
+        status.since = Facts.now.addingTimeInterval(-8 * 86_400)
+        try store.write(status, "status.json")
+        await harness.tick(0)
+        #expect(harness.outbox.state?.tooFewCases?.contains("Only 0 use cases in 7 days") == true)
+    }
+
     @Test func offCancelsALearningRun() async throws {
         let runner = FakeRunner { _, _ in Thread.sleep(forTimeInterval: 0.03); return quiet }
         let harness = Harness(runner: runner)
