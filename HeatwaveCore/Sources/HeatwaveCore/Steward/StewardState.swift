@@ -17,6 +17,8 @@ public struct StewardState: Sendable, Equatable {
     public var uses: [SessionUse] = []
     /// Questions without an answer.
     public var questions: [String] = []
+    /// What it told the user and what is not settled yet: a notification is easy to miss.
+    public var told: [StewardNotice] = []
     /// Use cases since the last generalization, and how many start the next one.
     public var newUseCases = 0
     public var useCasesNeeded = 0

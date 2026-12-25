@@ -1,0 +1,154 @@
+import HeatwaveCore
+import SwiftUI
+
+/// The menu's steward section: its state and last good run, what each session uses,
+/// open questions, and learning. Only while the steward is on.
+struct StewardView: View {
+    let model: AppModel
+
+    private static let sessionCount = 4
+
+    var body: some View {
+        let state = model.steward
+        VStack(alignment: .leading, spacing: 5) {
+            header(state)
+            if let problem = state.problem {
+                note("Steward problem: \(problem)", color: Palette.color(for: .warning))
+            }
+            if model.notificationsDenied {
+                note("Notifications are off for Heatwave in System Settings: the steward shows its messages only here", color: Palette.color(for: .warning))
+            }
+            ForEach(state.told, id: \.identifier) { told($0) }
+            ForEach(state.uses.filter { $0.memoryBytes > 0 }.prefix(Self.sessionCount)) { use in
+                row(use.name, (use.resources + [Format.bytes(use.memoryBytes)]).joined(separator: ", "))
+            }
+            ForEach(state.questions, id: \.self) { row("Asked: \($0)", "no answer yet") }
+            learning(state)
+            if model.stewardExpanded { details(state) }
+        }
+        .padding(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+    }
+
+    private func header(_ state: StewardState) -> some View {
+        Button { model.stewardExpanded.toggle() } label: {
+            HStack(spacing: 6) {
+                Text("Steward" + (state.dryRun ? " (dry run)" : ""))
+                    .font(.system(size: 12, weight: .semibold))
+                Image(systemName: model.stewardExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 8, weight: .bold))
+                Spacer(minLength: 0)
+                Text(Self.status(state))
+                    .font(.system(size: 12))
+                    .foregroundStyle(state.problem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Palette.color(for: .warning)))
+                    .monospacedDigit()
+            }
+            .foregroundStyle(.secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Show rules and what the steward costs")
+    }
+
+    /// "Idle · last good run 14:10".
+    static func status(_ state: StewardState) -> String {
+        let now = switch state.activity {
+        case .off: "Off"
+        case .starting: "Starting"
+        case .idle: "Idle"
+        case .thinking: "Thinking"
+        case let .waiting(until): until == .distantFuture ? "Not running" : "Failed, next try \(time(until))"
+        }
+        return now + " · " + (state.lastGoodRun.map { "last good run \(time($0))" } ?? "no good run yet")
+    }
+
+    private static func time(_ date: Date) -> String {
+        Calendar.current.isDateInToday(date)
+            ? date.formatted(date: .omitted, time: .shortened)
+            : date.formatted(.dateTime.month().day().hour().minute())
+    }
+
+    /// A message to the user, with the buttons of its notification.
+    private func told(_ notice: StewardNotice) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            note(notice.text, color: .primary)
+            HStack(spacing: 8) {
+                if let action = notice.action {
+                    Button(action.buttonTitle) { model.perform(action) }.controlSize(.small).help(action.title)
+                }
+                button("Leave Alone", .leaveAlone(notice.decisionID), help: "The steward does not speak about it again")
+            }
+        }
+    }
+
+    private func learning(_ state: StewardState) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Text("Use cases: \(state.newUseCases) of \(state.useCasesNeeded)")
+                    .font(.system(size: 13))
+                Spacer(minLength: 0)
+                if state.isLearning {
+                    Text("Checking rules…").font(.system(size: 12)).foregroundStyle(.secondary)
+                } else if state.canGeneralize {
+                    button("Generalize", .generalize, help: "Make rules from the use cases; later this starts by itself")
+                }
+            }
+            ForEach(state.pending) { rule in
+                VStack(alignment: .leading, spacing: 4) {
+                    note("New scenario: \(rule.text)", color: .primary)
+                    HStack(spacing: 8) {
+                        button("Accept", .accept(rule.id), help: "Use it if every test case still passes")
+                        button("Refuse", .remove(rule.id), help: "Drop it; it is not proposed again")
+                    }
+                    .disabled(state.isLearning)
+                }
+            }
+            button("The Steward Missed This", .reportMiss, help: "Record this moment as a problem the steward should have seen")
+        }
+    }
+
+    private func details(_ state: StewardState) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            row("Cost today", String(format: "$%.2f", state.costTodayUSD))
+            if let text = state.learningNote { note("Last learning: \(text)", color: .secondary) }
+            ForEach(state.learned) { rule in
+                removable(rule.text, button: "Roll Back", .remove(rule.id), help: "From use cases \(rule.cases.joined(separator: ", "))")
+                    .disabled(state.isLearning)
+            }
+            ForEach(state.leftAlone) { rule in
+                removable(rule.text, button: "Forget", .removeUserRule(rule.id), help: "Let the steward speak about it again")
+            }
+        }
+    }
+
+    private func removable(_ text: String, button title: String, _ command: AppModel.StewardCommand, help: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            note(text, color: .primary)
+            Spacer(minLength: 0)
+            button(title, command, help: help)
+        }
+    }
+
+    private func button(_ title: String, _ command: AppModel.StewardCommand, help: String) -> some View {
+        Button(title) { model.perform(command) }
+            .controlSize(.small)
+            .help(help)
+    }
+
+    private func note(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundStyle(color)
+            .lineLimit(3)
+            .fixedSize(horizontal: false, vertical: true)
+            .help(text)
+    }
+
+    private func row(_ name: String, _ value: String) -> some View {
+        HStack(spacing: 8) {
+            Text(name).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+            Text(value).monospacedDigit().lineLimit(1).layoutPriority(1)
+        }
+        .font(.system(size: 13))
+    }
+}

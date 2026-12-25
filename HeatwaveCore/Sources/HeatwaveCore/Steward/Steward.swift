@@ -458,9 +458,14 @@ public actor Steward {
             snapshot: live!.session?.snapshot ?? ""
         )
         add(decision)
-        output(.post(StewardNotice(
-            identifier: StewardNotice.prefix + decision.id, title: "Steward", text: notify.text, action: finding.action, canLeaveAlone: true
-        )))
+        output(.post(Self.notice(decision)))
+    }
+
+    private static func notice(_ decision: StewardDecision) -> StewardNotice {
+        StewardNotice(
+            identifier: StewardNotice.prefix + decision.id, title: "Steward", text: decision.text,
+            action: decision.finding?.action, canLeaveAlone: true
+        )
     }
 
     private func write(_ useCase: StewardAnswer.UseCase, decision id: String, _ now: Date) {
@@ -757,6 +762,7 @@ public actor Steward {
         state.uses = live.uses
         state.questions = live.decisions.filter { $0.isOpenQuestion(now: date, questionMinutes: limits.questionMinutes) }
             .map { "\($0.key): \($0.to ?? "")" }
+        state.told = live.decisions.filter { $0.kind == .notify && $0.outcome == nil }.map(Self.notice)
         state.newUseCases = newUseCases
         state.useCasesNeeded = Int(config.generalizeCases)
         if live.status.lastLearning == nil, let since = live.status.since {

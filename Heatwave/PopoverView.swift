@@ -19,6 +19,10 @@ struct PopoverView: View {
                 separator
                 problems(state.problems)
             }
+            if model.steward.isOn {
+                separator
+                StewardView(model: model)
+            }
             separator.padding(.vertical, 4)
             tops(state)
             separator.padding(.vertical, 4)
@@ -249,7 +253,7 @@ private struct ProblemRow: View {
 }
 
 /// A plain menu-like row button that highlights under the pointer.
-private struct MenuItemButton: View {
+struct MenuItemButton: View {
     let title: String
     let action: () -> Void
     @State private var hovered = false

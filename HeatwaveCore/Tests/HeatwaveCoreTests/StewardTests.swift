@@ -376,11 +376,12 @@ let quiet = #"{"asks": [], "notify": null, "journal": []}"#
         let notice = try #require(harness.outbox.notices.first)
         #expect(notice.text == "Сервер забыт." && notice.action == .kill(harness.server.identity, name: "node") && notice.canLeaveAlone)
         #expect(harness.decisions.map(\.kind) == [.notify])
+        #expect(harness.outbox.state?.told == [notice])
 
         // The server ends: a hit, the notification goes, and the case joins the set.
         await harness.tick(70, serverGone: true)
         #expect(harness.decisions.first?.outcome == .hit)
-        #expect(harness.outbox.withdrawn == [notice.identifier])
+        #expect(harness.outbox.withdrawn == [notice.identifier] && harness.outbox.state?.told.isEmpty == true)
         #expect(StewardStore(directory: harness.directory).files(in: "cases").count == 1)
         // The next wake asks for the use case.
         #expect(session.sent.count == 2 && session.sent[1].hasPrefix("wake: outcome"))

@@ -22,6 +22,9 @@ App launch arguments for checks and screenshots are listed in `Heatwave/LaunchOp
 - `project.yml` is the source of the Xcode project; `Heatwave.xcodeproj` and
   `Heatwave/Info.plist` are generated and ignored.
 - `Heatwave/`: the app (AppKit status item, an `NSMenu` with one SwiftUI view).
+- `HeatwaveCore/Sources/HeatwaveCore/Steward/`: the steward (facts, session, records,
+  learning); its prompts and test cases are in `../Resources/Steward/`. After a change to
+  `instructions.md`, run `heatwave-probe --steward-cases`.
 - `HeatwaveCore/`: the Swift package with the logic tests reach: config, sampling,
   rules, actions, `heatwave-probe`, and the tests (Swift Testing).
 

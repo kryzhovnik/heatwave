@@ -2,7 +2,7 @@
 
 A small macOS menu bar app that watches your Mac for heat, runaway processes, and crash loops, and offers one action for each problem.
 
-It started after an iOS simulator stayed booted overnight with `PosterBoard` crashing and restarting in a loop, heating the Mac at ~44% of a core while nothing pointed at it. Heatwave never acts on its own: it alerts you and lets you kill a process or shut down a simulator in one click.
+It started after an iOS simulator stayed booted overnight with `PosterBoard` crashing and restarting in a loop, heating the Mac at ~44% of a core while nothing pointed at it. Heatwave never acts on its own: it alerts you and lets you kill a process or shut down a simulator in one click. An optional [steward](#the-steward), off by default, watches what parallel Claude Code sessions share.
 
 <img alt="The Heatwave menu open from the menu bar: a heavy process, the top CPU and memory users" src="docs/screenshot.png" width="478">
 
@@ -21,6 +21,27 @@ A problem clears once its condition fails for 60 s, or right away when the proce
 - **Notifications** — one notification per problem episode with an action button (`Kill <name>` or `Shut Down`), withdrawn automatically when the problem clears.
 
 Actions re-check the target's PID and start time before acting, so a reused PID is never touched. Killing sends `SIGTERM` (only for processes owned by your user); stopping a simulator runs `xcrun simctl shutdown`.
+
+## The steward
+
+Several Claude Code sessions on one Mac run out of memory together and forget simulators, servers and hung tests. The steward is one long-lived Claude session that Heatwave starts and feeds with facts: memory pressure, which session started which process or simulator, when it was last used, what outlived its session, and who waits in the [`heavy`](https://github.com/mokevnin/heavy) queue.
+
+**It is off by default. With it off, Heatwave starts no session, reads none of this and uses no tokens.** To turn it on:
+
+```json5
+{ steward: { enabled: true } }   // add dry_run: true to try it without messages to sessions
+```
+
+- It asks the session that owns a wasted resource one question. It tells you, in Russian and in a notification, about things without an owner; the buttons are Heatwave's own safe action (kill, shut down, quit) and **Leave Alone**, which it remembers. The menu shows the same messages.
+- It stops nothing. Its session has two tools, `ListAgents` and `SendMessage`; Heatwave ends a session that has any other, checks every answer, and ignores one it cannot read.
+- Heatwave records each decision and measures what came of it. The steward writes a short use case for each known result, and after ten of them a stronger model proposes rules. Timings (inside `timing_bounds`) and facts about your Mac apply by themselves once every test case passes; new kinds of action wait for **Accept**. Each rule has **Roll Back**.
+- The menu shows its last good run, what each session uses, open questions, and why it does not work when it does not.
+
+**Cost.** A quiet wake is about $0.005-0.01 at API prices, the first wake of a session about $0.015, and it wakes every 10 minutes: roughly $1 a day, more on a busy day; on a subscription it counts toward your limits. Learning adds about $0.05-0.1 per change of the rules. The session takes about 150 MB of memory. The menu shows the cost of the day.
+
+**What it sends.** Snapshots go to Anthropic through your Claude Code login: names of sessions and processes, command lines, folder names. Values that look like secrets are hidden, but a secret in an unusual place can pass. Its files are in `~/Library/Application Support/Heatwave/steward/`.
+
+**What it needs.** Claude Code, logged in (tested with 2.1.358), and sessions that accept messages from a session that skips permission prompts (others show you a dialog first). The owner and last use of a simulator come from the CoreSimulator debug log. If `defaults read com.apple.CoreSimulator DebugLogging` is not `1`, they may be unknown; `defaults write com.apple.CoreSimulator DebugLogging -bool true` turns it on.
 
 ## Install
 
@@ -69,6 +90,11 @@ Changes reload on the next sample without a restart. If the file has a syntax or
     windows: [1, 5, 10],  // minutes for the Top CPU switcher
   },
   ignore_processes: [],   // process names no rule reports, e.g. ["ffmpeg"]
+  steward: {
+    enabled: false,       // see The steward; the created file lists its other keys
+    dry_run: false,
+    timer_minutes: 10,
+  },
 }
 ```
 
@@ -79,7 +105,7 @@ Changes reload on the next sample without a restart. If the file has a syntax or
 - Polls children of any running `launchd_sim` every 1 s between ticks so short-lived crashing daemons are still counted; simulator names come from `xcrun simctl list -j devices` only when the set of booted simulators changes.
 - Reads thermal state, total CPU, and memory through public macOS APIs (`ProcessInfo.thermalState`, `host_processor_info`, `host_statistics64`).
 - Treats gaps longer than three sample intervals (sleep, or `sysctl` stalls while a simulator boots) as missing data and judges a rule only when at least 80% of its period was sampled.
-- Costs about 0.3% of one core plus about 0.1% for `/bin/ps`, needs no root, makes no network requests, and is not sandboxed.
+- Costs about 0.3% of one core plus about 0.1% for `/bin/ps`, needs no root, makes no network requests itself (the steward's Claude session does), and is not sandboxed.
 
 ## Development
 
@@ -91,10 +117,11 @@ bin/build                                                   # build Release app 
 cd HeatwaveCore && swift run heatwave-probe [--config PATH] # inspect samples and rule output
 ```
 
-`heatwave-probe` prints snapshots, top processes, and active rules in the terminal (`--once`, `--quiet`, `--seconds N`).
+`heatwave-probe` prints snapshots, top processes, and active rules in the terminal (`--once`, `--quiet`, `--seconds N`). `--facts` prints the steward's snapshot and sends nothing; `--steward-cases` runs its test cases on a real model (about $0.05).
 
 ## Limitations
 
+- The steward does not know the last request to a dev server or what runs in a container, and it knows the owner of a simulator only when Heatwave ran while it was booted or used.
 - Requires macOS 26 or later on Apple silicon and must be signed with your own Apple development team.
 - Cannot kill processes owned by `root` or other users; only a simulator's `launchd_sim` gets a Shut Down action (`launchd` loops are reported with no action).
 - Root processes are sampled on the `/bin/ps` schedule (30 s by default), not every 2 s.

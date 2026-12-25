@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var sampler: Sampler?
     private var statusItemController: StatusItemController?
     private var notifications: Notifications?
+    private var steward: Steward?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // One path for every action: the popover's (x) and the notification button
@@ -23,13 +24,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
         default: break // Follow the system.
         }
-        let notifications = Notifications(pressOnPost: options.pressNotification) { [model] action in
-            model.perform(action)
-        }
+        let notifications = Notifications(
+            pressOnPost: options.pressNotification, leaveAloneOnPost: options.leaveAlone,
+            leaveAlone: { [weak self] decision in
+                guard let steward = self?.steward else { return }
+                Task { await steward.leaveAlone(decision: decision) }
+            },
+            perform: { [model] action in model.perform(action) }
+        )
         self.notifications = notifications
+        notifications.onDenied = { [model] in model.notificationsDenied = $0 }
         notifications.start()
 
-        let sampler = Sampler(configPath: options.configPath, alwaysTops: options.renderPopover != nil) { [model] state in
+        let samples = startSteward(notifications)
+        let sampler = Sampler(
+            configPath: options.configPath, alwaysTops: options.renderPopover != nil, observe: { samples.yield($0) }
+        ) { [model] state in
             model.update(state)
             notifications.update(state.problems)
         }
@@ -65,6 +75,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         Task { await sampler.start() }
+    }
+
+    /// Connects the steward to the samples, the menu and the notifications. It does
+    /// nothing until the config turns it on. Returns where the samples go: only the
+    /// newest one waits, since a check of the facts can outlast a tick.
+    private func startSteward(_ notifications: Notifications) -> AsyncStream<StewardSample>.Continuation {
+        let (outputs, output) = AsyncStream.makeStream(of: StewardOutput.self)
+        let directory = options.stewardDirectory.map { URL(filePath: $0) } ?? StewardStore.defaultDirectory
+        let steward = Steward(directory: directory) { output.yield($0) }
+        self.steward = steward
+        model.stewardExpanded = options.expandSteward
+        model.stewardHandler = { command in
+            Task {
+                switch command {
+                case .reportMiss: await steward.reportMiss()
+                case .generalize: await steward.generalize()
+                case let .accept(id): await steward.accept(rule: id)
+                case let .remove(id): await steward.remove(rule: id)
+                case let .removeUserRule(id): await steward.removeUserRule(id)
+                case let .leaveAlone(id): await steward.leaveAlone(decision: id)
+                }
+            }
+        }
+        Task { [model] in
+            for await output in outputs {
+                switch output {
+                case let .state(state): model.steward = state
+                case let .post(notice): notifications.post(notice)
+                case let .withdraw(identifier): notifications.withdraw(notice: identifier)
+                }
+            }
+        }
+        let (samples, sample) = AsyncStream.makeStream(of: StewardSample.self, bufferingPolicy: .bufferingNewest(1))
+        Task.detached {
+            for await sample in samples {
+                let front = sample.config.enabled ? await MainActor.run { Self.simulatorInFront } : false
+                await steward.tick(sample.snapshot, problems: sample.problems, config: sample.config, simulatorInFront: front)
+            }
+        }
+        return sample
+    }
+
+    /// The person looks at a simulator: Simulator, or Device Hub since Xcode 27.
+    private static var simulatorInFront: Bool {
+        let apps = ["com.apple.iphonesimulator", "com.apple.dt.Devices"]
+        return NSWorkspace.shared.frontmostApplication?.bundleIdentifier.map(apps.contains) ?? false
     }
 
     /// Runs the action off the main actor (`simctl shutdown` takes seconds) and logs
@@ -133,7 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         window.isReleasedWhenClosed = false
         Task { [model, log] in
-            for await _ in Observations({ (model.state, model.topWindow) }) {
+            for await _ in Observations({ (model.state, model.topWindow, model.steward, model.stewardExpanded, model.notificationsDenied) }) {
                 let view = NSHostingView(rootView: PopoverView(model: model) {}
                     .fixedSize(horizontal: false, vertical: true)
                     .background(Color(nsColor: .windowBackgroundColor)))

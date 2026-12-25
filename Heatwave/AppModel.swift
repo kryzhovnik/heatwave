@@ -12,6 +12,23 @@ final class AppModel {
     /// Runs a problem's action. The app delegate sets it; without it an action does nothing.
     @ObservationIgnored var actionHandler: (@MainActor (Problem.Action) -> Void)?
 
+    /// The steward's part of the menu; off unless the config turns it on.
+    var steward = StewardState()
+    /// macOS does not show Heatwave's notifications.
+    var notificationsDenied = false
+    /// The steward section shows its details.
+    var stewardExpanded = false
+
+    /// The buttons of the steward section.
+    enum StewardCommand: Sendable {
+        case reportMiss, generalize
+        case accept(String), remove(String), removeUserRule(String), leaveAlone(String)
+    }
+
+    @ObservationIgnored var stewardHandler: (@MainActor (StewardCommand) -> Void)?
+
+    func perform(_ command: StewardCommand) { stewardHandler?(command) }
+
     var level: Level { state.level }
 
     /// The Top CPU window picked in the switcher, minutes; kept in UserDefaults
