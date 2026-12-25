@@ -185,12 +185,17 @@ public final class SystemLibprocReader: LibprocReader {
     }
 
     public func arguments(pid: Int32) -> [String]? {
+        Self.procargs2(pid: pid).flatMap(Self.parseProcargs2)
+    }
+
+    /// The raw `KERN_PROCARGS2` buffer: arguments and environment.
+    static func procargs2(pid: Int32) -> [UInt8]? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
         guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
         var buffer = [UInt8](repeating: 0, count: size)
         guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return nil }
-        return Self.parseProcargs2(Array(buffer.prefix(size)))
+        return Array(buffer.prefix(size))
     }
 
     /// `KERN_PROCARGS2` layout: argc (Int32), the executable path, NUL padding, then
@@ -278,12 +283,14 @@ public final class SystemLibprocReader: LibprocReader {
     /// The `proc_pidpath` basename (`comm` is cut at 16 characters); `comm` when the
     /// path is unreadable.
     private static func entry(pid: pid_t, comm: Comm, name commName: String) -> Entry {
+        let path = path(pid: pid)
+        return Entry(name: path.map(displayName(path:)) ?? commName, path: path, comm: comm)
+    }
+
+    static func path(pid: pid_t) -> String? {
         var buffer = [CChar](repeating: 0, count: Int(4 * MAXPATHLEN))
         let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
-        if length > 0 {
-            let path = String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
-            return Entry(name: displayName(path: path), path: path, comm: comm)
-        }
-        return Entry(name: commName, path: nil, comm: comm)
+        guard length > 0 else { return nil }
+        return String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 }

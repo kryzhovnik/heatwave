@@ -28,6 +28,8 @@ actor Sampler {
     private let log = Logger(subsystem: "io.samsonov.Heatwave", category: "Sampler")
     private let userID = getuid()
     private let publish: @MainActor @Sendable (MonitorState) -> Void
+    /// Gets every sample with its problems and the config: the steward.
+    private let observe: @Sendable (StewardSample) -> Void
     /// Compute the tops on every tick even while the menu is closed (`--render-popover`).
     private let alwaysTops: Bool
     /// The menu's tops as of the latest tick, for the main thread when the menu opens.
@@ -35,6 +37,7 @@ actor Sampler {
 
     init(
         configPath: String?, alwaysTops: Bool = false,
+        observe: @escaping @Sendable (StewardSample) -> Void = { _ in },
         publish: @escaping @MainActor @Sendable (MonitorState) -> Void
     ) {
         let store = ConfigStore(path: configPath)
@@ -43,6 +46,7 @@ actor Sampler {
         tops = collector.tops
         self.alwaysTops = alwaysTops
         self.publish = publish
+        self.observe = observe
     }
 
     func start() {
@@ -110,6 +114,7 @@ actor Sampler {
         let problems = phases.measure(.publish) {
             episodes.update(found, latest: snapshot, clearSeconds: store.config.episode.clearSeconds)
         }
+        observe(StewardSample(snapshot: snapshot, problems: problems, config: store.config.steward))
         let now = MonotonicClock.now()
         let recent = selfCost.recent(now: now)
         if !popoverOpen, let recent, now - recent.elapsedSeconds >= menuClosedAt {
@@ -151,4 +156,11 @@ actor Sampler {
     private func parameters() -> SamplingParameters {
         SamplingParameters(config: store.config, menuOpen: popoverOpen)
     }
+}
+
+/// What the steward gets from one tick.
+struct StewardSample: Sendable {
+    var snapshot: Snapshot
+    var problems: [Problem]
+    var config: Config.Steward
 }

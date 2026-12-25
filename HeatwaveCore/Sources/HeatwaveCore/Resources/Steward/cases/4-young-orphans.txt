@@ -1,0 +1,7 @@
+wake: timer 18:25. pressure: warning. swap 7.4 GB of 9.0 GB. thermal: nominal.
+findings:
+- key server-3100: server :3100, PID 300 "node server.js", in shop, 420 MB, running 1 min, last CPU use 18:24, last request unknown. owner: unknown. button: "Kill node".
+sessions: "Chat prototype" busy, 256 MB; "Course build" busy, 256 MB.
+open: none.
+journal: empty.
+user_rules: none.

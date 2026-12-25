@@ -19,6 +19,10 @@ struct PopoverView: View {
                 separator
                 problems(state.problems)
             }
+            if model.steward.isOn {
+                separator
+                StewardView(model: model)
+            }
             separator.padding(.vertical, 4)
             tops(state)
             separator.padding(.vertical, 4)
@@ -85,7 +89,7 @@ struct PopoverView: View {
                 Text(state.totalCPUPercent.map { Rules.percent($0 / Double(max(state.cpuCount, 1))) } ?? "–")
             }
             metric("memorychip", label: "Memory") {
-                Text(Format.memory(state.memory))
+                Text(ByteText.memory(state.memory))
             }
         }
         .font(.system(size: 14))
@@ -126,7 +130,7 @@ struct PopoverView: View {
                     windowSwitcher(state.topWindows, selected: window)
                 }
             }
-            top("Top Memory", state.topMemory.map { ($0.name, Format.bytes($0.memoryBytes ?? 0)) }) {}
+            top("Top Memory", state.topMemory.map { ($0.name, ByteText.size($0.memoryBytes ?? 0)) }) {}
         }
         .padding(EdgeInsets(top: 4, leading: 12, bottom: 6, trailing: 12))
     }
@@ -249,7 +253,7 @@ private struct ProblemRow: View {
 }
 
 /// A plain menu-like row button that highlights under the pointer.
-private struct MenuItemButton: View {
+struct MenuItemButton: View {
     let title: String
     let action: () -> Void
     @State private var hovered = false
@@ -303,23 +307,6 @@ extension Problem {
 }
 
 enum Format {
-    private static let gibibyte = 1_073_741_824.0
-    private static let mebibyte = 1_048_576.0
-
-    /// "1.4 GB" from 1 GB up, "296 MB" below (binary units, as Activity Monitor).
-    static func bytes(_ bytes: UInt64) -> String {
-        let value = Double(bytes)
-        if value >= gibibyte { return String(format: "%.1f GB", value / gibibyte) }
-        return "\(Int((value / mebibyte).rounded())) MB"
-    }
-
-    /// "11.4 of 16 GB".
-    static func memory(_ memory: MemoryTotals) -> String {
-        let used = Double(memory.usedBytes) / gibibyte
-        let total = Double(memory.totalBytes) / gibibyte
-        return String(format: "%.1f of %.0f GB", used, total)
-    }
-
     /// "0.3%": Heatwave's own CPU, one decimal.
     static func selfPercent(_ value: Double) -> String {
         String(format: "%.1f%%", value)

@@ -1,0 +1,9 @@
+wake: timer 17:40. pressure: warning. swap 9.0 GB of 10.0 GB. thermal: nominal.
+findings:
+- key vm-812: virtual machine, PID 812, 3.0 GB, started Dec 14 10:00, last CPU use Dec 16 08:20, what runs in it is unknown. owner: none (started by the user or the system). button: "Kill com.apple.Virtualization.VirtualMachine".
+- key hung-56079: PID 56079 "bin/rails test test/conventions", in cond-06, 205 MB, running 1 h 22 min, no CPU use since 16:18, when Heatwave began to watch it, usual run 10 s. owner: "Course build" (busy).
+sessions: "Course build" busy, 461 MB.
+open: none.
+journal: empty.
+user_rules: 
+- Leave virtual machine PID 812 alone.

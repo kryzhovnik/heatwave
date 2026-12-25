@@ -1,0 +1,7 @@
+wake: timer 14:10. pressure: normal. swap 2.1 GB of 3.0 GB. thermal: nominal.
+findings:
+- key server-4235: server :4235, PID 300 "puma 7.1 (tcp://127.0.0.1:4235)", in chat-app, 205 MB, running 3 h 0 min, last CPU use 14:08, last request unknown. owner: "Chat prototype" (idle).
+sessions: "Chat prototype" idle, 461 MB; "Course build" busy, 256 MB.
+open: none.
+journal: empty.
+user_rules: none.

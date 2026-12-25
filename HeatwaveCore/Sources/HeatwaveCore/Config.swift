@@ -11,6 +11,7 @@ public struct Config: Equatable, Sendable {
     public var top = Top()
     /// Process names (the `proc_pidpath` basename) that no rule reports.
     public var ignoreProcesses: [String] = []
+    public var steward = Steward()
     public var debug = Debug()
 
     public static let `default` = Config()
@@ -89,6 +90,84 @@ public struct Config: Equatable, Sendable {
         }
     }
 
+    /// The steward: a long-lived Claude session that gets facts about the Mac and asks,
+    /// tells or suggests. Off by default: it uses tokens.
+    public struct Steward: Equatable, Sendable {
+        public var enabled = false
+        /// Start the steward without any tool, so it can send nothing.
+        public var dryRun = false
+        /// The `claude` program; nil looks in the usual places.
+        public var claudePath: String?
+        public var model = "sonnet"
+        /// The model that turns use cases into rules.
+        public var generalizeModel = "opus"
+        /// Minutes between two wakes when nothing happens.
+        public var timerMinutes: Double = 10
+        /// Seconds between two evaluations of the facts.
+        public var checkSeconds: Double = 60
+        /// A new session starts when the context is larger than this.
+        public var contextLimitTokens: Double = 100_000
+        /// A new session starts after the Mac slept this long (life of the prompt cache).
+        public var sleepRestartMinutes: Double = 60
+        /// How long a restart waits for an open question.
+        public var restartWaitMinutes: Double = 10
+        /// A turn without a result after this many seconds counts as a failure.
+        public var turnTimeoutSeconds: Double = 300
+        /// The wait after a failure; it doubles up to `backoffMaxSeconds`.
+        public var backoffSeconds: Double = 30
+        public var backoffMaxSeconds: Double = 1800
+        /// A session that worked this long makes the next failure a first one again.
+        public var stableMinutes: Double = 10
+
+        /// At one of these limits the session stops until the hour or the day is over.
+        public var maxMessagesPerHour: Double = 6
+        /// Turns that a message of another session started: two agents can keep each
+        /// other busy.
+        public var maxPeerTurnsPerHour: Double = 12
+        public var dailyCostLimitUSD: Double = 5
+        /// What a new session reads of the journal.
+        public var journalHours: Double = 24
+        public var journalLines: Double = 50
+
+        /// A finding younger than this is still starting.
+        public var youngMinutes: Double = 15
+        /// Unused this long is worth a question while memory is short.
+        public var idleMinutes: Double = 30
+        /// Unused this long is worth a question at any time.
+        public var unusedHours: Double = 12
+        /// A command without CPU for this long may hang.
+        public var hungMinutes: Double = 30
+        /// ... when it also runs this many times longer than usual.
+        public var hungFactor: Double = 10
+        /// Below this, percent of one core over a check interval, a process does nothing.
+        public var idleCPUPercent: Double = 1
+        /// A smaller process without a living session is not worth a wake.
+        public var minMemoryMB: Double = 200
+        /// How long a question stays open without an answer.
+        public var questionMinutes: Double = 30
+        /// The expected queue wait that makes a joint test run worth suggesting.
+        public var jointRunMinutes: Double = 5
+
+        /// When a decision without a clear result is closed as `unclear`.
+        public var outcomeHours: Double = 2
+        /// A shortage this long without any action is recorded as `missed`.
+        public var missedMinutes: Double = 30
+        /// Critical memory pressure lets the steward speak again about what it already
+        /// raised, at most this often.
+        public var criticalReopenMinutes: Double = 60
+        /// New use cases that start a generalization.
+        public var generalizeCases: Double = 10
+        /// ... or this many days with at least `generalizeMinCases`.
+        public var generalizeDays: Double = 7
+        public var generalizeMinCases: Double = 3
+        /// The newest use cases a generalization reads, besides those its rules came from.
+        public var generalizeMaxCases: Double = 40
+        public var learningRetryHours: Double = 24
+        /// Lowest and highest value that learning may give a timing by itself.
+        public var timingBounds: [String: [Double]] = Dictionary(uniqueKeysWithValues: timings.map { ($0.name, $0.bounds!) })
+        public init() {}
+    }
+
     public struct Debug: Equatable, Sendable {
         /// Use this thermal state instead of the real one; nil means the real one.
         public var forceThermalState: ThermalState?
@@ -145,6 +224,7 @@ extension Config {
         switch type {
         case is Double.Type, is Int.Type: "a number"
         case is String.Type: "a string"
+        case is Bool.Type: "true or false"
         // JSONDecoder names any list `[Any]`, whatever its elements.
         case is [Any].Type: "a list"
         default: "an object"
@@ -177,6 +257,20 @@ extension Config {
         }
         if top.windows.isEmpty { problems.append("top.windows must not be empty") }
         for (index, minutes) in top.windows.enumerated() { positive(minutes, "top.windows[\(index)]") }
+        for key in Steward.numbers {
+            let value = steward[keyPath: key.path]
+            positive(value, "steward.\(key.name)")
+            if key.isCount, value > 0, value != value.rounded() {
+                problems.append("steward.\(key.name) must be a whole number, got \(value)")
+            }
+        }
+        for (name, bounds) in steward.timingBounds.sorted(by: { $0.key < $1.key }) {
+            if Config.default.steward.timingBounds[name] == nil {
+                problems.append("steward.timing_bounds.\(name) is not a timing")
+            } else if bounds.count != 2 || !(bounds[0] > 0 && bounds[0] <= bounds[1] && bounds[1].isFinite) {
+                problems.append("steward.timing_bounds.\(name) must be [lowest, highest], both greater than 0")
+            }
+        }
         if !problems.isEmpty { throw ConfigError(problems: problems) }
     }
 
@@ -195,7 +289,7 @@ public struct ConfigError: Error, Equatable, Sendable, CustomStringConvertible {
 
 extension Config: Decodable {
     enum CodingKeys: String, CodingKey {
-        case sample, heavy, loop, ps, episode, top, debug
+        case sample, heavy, loop, ps, episode, top, steward, debug
         case ignoreProcesses = "ignore_processes"
     }
 
@@ -209,6 +303,7 @@ extension Config: Decodable {
         episode = try c.decodeIfPresent(Episode.self, forKey: .episode) ?? d.episode
         top = try c.decodeIfPresent(Top.self, forKey: .top) ?? d.top
         ignoreProcesses = try c.decodeIfPresent([String].self, forKey: .ignoreProcesses) ?? d.ignoreProcesses
+        steward = try c.decodeIfPresent(Steward.self, forKey: .steward) ?? d.steward
         debug = try c.decodeIfPresent(Debug.self, forKey: .debug) ?? d.debug
     }
 }
@@ -307,6 +402,78 @@ extension Config.Top: Decodable {
     }
 }
 
+extension Config.Steward: Decodable {
+    struct Number {
+        var name: String
+        var path: WritableKeyPath<Config.Steward, Double> & Sendable
+        var isCount = false
+        /// The default bounds of a timing: a number that learning may change.
+        var bounds: [Double]?
+    }
+
+    static let timings = numbers.filter { $0.bounds != nil }
+
+    /// Every numeric key: all are greater than 0.
+    static let numbers: [Number] = [
+        Number(name: "timer_minutes", path: \.timerMinutes),
+        Number(name: "check_seconds", path: \.checkSeconds),
+        Number(name: "context_limit_tokens", path: \.contextLimitTokens, isCount: true),
+        Number(name: "sleep_restart_minutes", path: \.sleepRestartMinutes),
+        Number(name: "restart_wait_minutes", path: \.restartWaitMinutes),
+        Number(name: "turn_timeout_seconds", path: \.turnTimeoutSeconds),
+        Number(name: "backoff_seconds", path: \.backoffSeconds),
+        Number(name: "backoff_max_seconds", path: \.backoffMaxSeconds),
+        Number(name: "stable_minutes", path: \.stableMinutes),
+        Number(name: "max_messages_per_hour", path: \.maxMessagesPerHour, isCount: true),
+        Number(name: "max_peer_turns_per_hour", path: \.maxPeerTurnsPerHour, isCount: true),
+        Number(name: "daily_cost_limit_usd", path: \.dailyCostLimitUSD),
+        Number(name: "journal_hours", path: \.journalHours),
+        Number(name: "journal_lines", path: \.journalLines, isCount: true),
+        Number(name: "young_minutes", path: \.youngMinutes, bounds: [5, 60]),
+        Number(name: "idle_minutes", path: \.idleMinutes, bounds: [10, 240]),
+        Number(name: "unused_hours", path: \.unusedHours, bounds: [4, 72]),
+        Number(name: "hung_minutes", path: \.hungMinutes, bounds: [10, 240]),
+        Number(name: "hung_factor", path: \.hungFactor),
+        Number(name: "idle_cpu_percent", path: \.idleCPUPercent),
+        Number(name: "min_memory_mb", path: \.minMemoryMB),
+        Number(name: "question_minutes", path: \.questionMinutes, bounds: [10, 120]),
+        Number(name: "joint_run_minutes", path: \.jointRunMinutes, bounds: [3, 30]),
+        Number(name: "outcome_hours", path: \.outcomeHours),
+        Number(name: "missed_minutes", path: \.missedMinutes),
+        Number(name: "critical_reopen_minutes", path: \.criticalReopenMinutes),
+        Number(name: "generalize_cases", path: \.generalizeCases, isCount: true),
+        Number(name: "generalize_days", path: \.generalizeDays),
+        Number(name: "generalize_min_cases", path: \.generalizeMinCases, isCount: true),
+        Number(name: "generalize_max_cases", path: \.generalizeMaxCases, isCount: true),
+        Number(name: "learning_retry_hours", path: \.learningRetryHours),
+    ]
+
+    private struct Key: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(_ name: String) { stringValue = name }
+        init?(stringValue: String) { self.init(stringValue) }
+        init?(intValue: Int) { nil }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        self.init()
+        enabled = try c.decodeIfPresent(Bool.self, forKey: Key("enabled")) ?? enabled
+        dryRun = try c.decodeIfPresent(Bool.self, forKey: Key("dry_run")) ?? dryRun
+        claudePath = try c.decodeIfPresent(String.self, forKey: Key("claude_path"))
+        model = try c.decodeIfPresent(String.self, forKey: Key("model")) ?? model
+        generalizeModel = try c.decodeIfPresent(String.self, forKey: Key("generalize_model")) ?? generalizeModel
+        let bounds = try c.decodeIfPresent([String: [Double]].self, forKey: Key("timing_bounds")) ?? [:]
+        timingBounds.merge(bounds) { $1 }
+        for number in Self.numbers {
+            if let value = try c.decodeIfPresent(Double.self, forKey: Key(number.name)) {
+                self[keyPath: number.path] = value
+            }
+        }
+    }
+}
+
 extension Config.Debug: Decodable {
     enum CodingKeys: String, CodingKey {
         case forceThermalState = "force_thermal_state"
@@ -386,6 +553,86 @@ extension Config {
 
       // Process names that no rule reports, e.g. ["ffmpeg"].
       ignore_processes: [],
+
+      // The steward: a Claude session that watches shared resources, asks the owner of a
+      // wasted one and tells you about the rest. It uses tokens (see the README).
+      steward: {
+        enabled: false,
+        // Start it without tools: it decides, but can send nothing to other sessions.
+        dry_run: false,
+        // The claude program; null looks in ~/.local/bin, ~/.claude/local, Homebrew and
+        // /usr/local/bin.
+        claude_path: null,
+        model: "sonnet",
+        // Turns use cases into rules.
+        generalize_model: "opus",
+        // Minutes between two wakes when nothing happens.
+        timer_minutes: 10,
+        // Seconds between two evaluations of the facts.
+        check_seconds: 60,
+        // A new session starts above this context size, or after the Mac slept this long.
+        context_limit_tokens: 100000,
+        sleep_restart_minutes: 60,
+        // How long a restart waits for an open question.
+        restart_wait_minutes: 10,
+        // A turn longer than this is a failure; the wait after a failure doubles.
+        turn_timeout_seconds: 300,
+        backoff_seconds: 30,
+        backoff_max_seconds: 1800,
+        // After this many minutes of work the next failure starts with the short wait.
+        stable_minutes: 10,
+
+        // At one of these limits the session stops until the hour or the day is over.
+        // Learning counts in the cost, at API prices.
+        max_messages_per_hour: 6,
+        max_peer_turns_per_hour: 12,
+        daily_cost_limit_usd: 5,
+
+        // What a new session reads of the journal.
+        journal_hours: 24,
+        journal_lines: 50,
+
+        // A finding younger than this is still starting.
+        young_minutes: 15,
+        // Unused this long matters while memory is short; unused_hours matters always.
+        idle_minutes: 30,
+        unused_hours: 12,
+        // A command hangs: no CPU this long, and this many times its usual run.
+        hung_minutes: 30,
+        hung_factor: 10,
+        // Less CPU than this, percent of one core, is no activity.
+        idle_cpu_percent: 1,
+        // A smaller process without a living session is not worth a wake.
+        min_memory_mb: 200,
+        // How long a question stays open without an answer.
+        question_minutes: 30,
+        // Expected queue wait that makes a joint test run worth suggesting.
+        joint_run_minutes: 5,
+
+        // A decision without a clear result closes after this.
+        outcome_hours: 2,
+        // A shortage this long without any action is recorded as missed.
+        missed_minutes: 30,
+        // Critical memory pressure reopens what the steward already raised, this often at most.
+        critical_reopen_minutes: 60,
+        // Rules are made after this many new use cases, or after this many days with
+        // at least generalize_min_cases. A rule always needs 3 cases or more.
+        generalize_cases: 10,
+        generalize_days: 7,
+        generalize_min_cases: 3,
+        // A run reads this many of the newest use cases, and tries again this long after a failure.
+        generalize_max_cases: 40,
+        learning_retry_hours: 24,
+        // The lowest and highest value that learning may set by itself.
+        timing_bounds: {
+          young_minutes: [5, 60],
+          idle_minutes: [10, 240],
+          unused_hours: [4, 72],
+          hung_minutes: [10, 240],
+          question_minutes: [10, 120],
+          joint_run_minutes: [3, 30],
+        },
+      },
 
       debug: {
         // Simulate heat: "nominal", "fair", "serious", "critical", or null for the real state.

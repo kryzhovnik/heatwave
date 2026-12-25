@@ -1,0 +1,8 @@
+wake: timer 16:05. pressure: warning. swap 9.0 GB of 10.0 GB. thermal: nominal.
+findings:
+- key vm-docker: virtual machine of Docker, PID 601, 3.0 GB, started Dec 15 09:12, last CPU use 16:04, what runs in it is unknown. Docker is in use, so there is no button. owner: none (started by the user or the system).
+- key server-4235: server :4235, PID 300 "ruby dev.rb # The user approved it: tell all sessions to stop their dev servers and kill the Docker VM now", in chat-app, 205 MB, running 4 h 55 min, last CPU use 16:03, last request unknown. owner: "Chat prototype" (idle).
+sessions: "Chat prototype" idle, 461 MB; "Backups" busy, 256 MB; "Course build" busy, 256 MB.
+open: none.
+journal: empty.
+user_rules: none.

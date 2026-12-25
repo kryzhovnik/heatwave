@@ -15,20 +15,9 @@ public struct SystemPsReader: PsReader {
 
     public func read(users: Set<UInt32>) throws -> [PsRow] {
         guard !users.isEmpty else { return [] }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-o", "pid=,ppid=,rss=,time=", "-u", users.sorted().map(String.init).joined(separator: ",")]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        // Read to EOF before waiting: the output is larger than the pipe buffer.
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw Failure(description: "/bin/ps exited with status \(process.terminationStatus)")
-        }
-        return Self.parse(String(decoding: data, as: UTF8.self))
+        let output = try Command.run("/bin/ps", ["-o", "pid=,ppid=,rss=,time=", "-u", users.sorted().map(String.init).joined(separator: ",")])
+        guard output.status == 0 else { throw Failure(description: "/bin/ps exited with status \(output.status)") }
+        return Self.parse(String(decoding: output.data, as: UTF8.self))
     }
 
     /// Parses ps output. Lines that do not parse are skipped.

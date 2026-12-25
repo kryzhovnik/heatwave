@@ -17,6 +17,29 @@ import Testing
         #expect(config == expected)
     }
 
+    @Test func stewardIsOffByDefaultAndItsNumbersMustBePositive() throws {
+        #expect(!Config.default.steward.enabled)
+        let config = try Config.parse("{ steward: { enabled: true, young_minutes: 5, model: 'haiku' } }")
+        #expect(config.steward.enabled && config.steward.youngMinutes == 5 && config.steward.model == "haiku")
+        #expect(throws: ConfigError(problems: ["steward.timer_minutes must be greater than 0, got 0"])) {
+            try Config.parse("{ steward: { timer_minutes: 0 } }")
+        }
+    }
+
+    @Test func timingBoundsAreMergedAndChecked() throws {
+        let config = try Config.parse("{ steward: { timing_bounds: { young_minutes: [10, 20] } } }")
+        #expect(config.steward.timingBounds["young_minutes"] == [10, 20])
+        #expect(config.steward.timingBounds["idle_minutes"] == [10, 240])
+        #expect(throws: ConfigError.self) { try Config.parse("{ steward: { timing_bounds: { young_minutes: [20, 10] } } }") }
+        #expect(throws: ConfigError.self) { try Config.parse("{ steward: { timing_bounds: { tools: [1, 2] } } }") }
+    }
+
+    @Test func countsAreWholeNumbers() {
+        #expect(throws: ConfigError(problems: ["steward.generalize_min_cases must be a whole number, got 2.5"])) {
+            try Config.parse("{ steward: { generalize_min_cases: 2.5 } }")
+        }
+    }
+
     @Test func unknownKeysAreIgnored() throws {
         let config = try Config.parse("""
         { colour: "red", heavy: { cpu_percent: 90, flavour: 1 } }
@@ -51,13 +74,17 @@ import Testing
             "episode:", "clear_seconds:",
             "top:", "windows:",
             "ignore_processes:",
+            "steward:", "enabled:", "dry_run:", "claude_path:", "model:", "generalize_model:",
             "debug:", "force_thermal_state:",
         ]
         for key in keys {
             #expect(Config.defaultFileText.contains(key), "missing \(key)")
         }
-        // Both heavy and loop have one; both sample and ps have one.
-        #expect(Config.defaultFileText.components(separatedBy: "cpu_percent:").count - 1 == 2)
+        for number in Config.Steward.numbers {
+            #expect(Config.defaultFileText.contains("\(number.name):"), "missing \(number.name)")
+        }
+        // Heavy and loop have one, and the steward an idle_cpu_percent; both sample and ps have one.
+        #expect(Config.defaultFileText.components(separatedBy: "cpu_percent:").count - 1 == 3)
         #expect(Config.defaultFileText.components(separatedBy: " interval_seconds:").count - 1 == 2)
     }
 
