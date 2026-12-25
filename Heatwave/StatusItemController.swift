@@ -145,15 +145,16 @@ extension StatusItemController: NSMenuDelegate {
 extension NSView {
     /// Gives a menu item's view a new height while its menu is open and grows or
     /// shrinks the menu's window by as much, keeping its top edge under the menu bar.
-    /// A menu keeps the size it opened with when a view in it changes size (even
-    /// after `itemChanged`), and it then scrolls.
+    /// Some versions of macOS keep the size the menu opened with, and it then scrolls;
+    /// 26.7 resizes the window itself. So the new frame comes from the one before the
+    /// change: added to the current one, the height counts twice and leaves a gap.
     func resizeMenuItem(height: CGFloat) {
         let height = height.rounded(.up)
         guard height != frame.height else { return }
         let delta = height - frame.height
+        let windowFrame = window?.frame
         setFrameSize(NSSize(width: frame.width, height: height))
-        if let window {
-            var frame = window.frame
+        if let window, var frame = windowFrame {
             frame.origin.y -= delta
             frame.size.height += delta
             window.setFrame(frame, display: true)
