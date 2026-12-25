@@ -7,5 +7,6 @@
   "6-no-answer-yet": {"asks": [], "notify": null},
   "7-joint-run": {"asks": ["Year search"], "notify": null},
   "8-hung-test-and-rule": {"asks": ["Course build"], "notify": null},
-  "9-machine-of-an-app-in-use": {"asks": [], "notify": "vm-claude"}
+  "9-machine-of-an-app-in-use": {"asks": [], "notify": "vm-claude"},
+  "10-used-and-idle-again": {"asks": [], "notify": "vm-docker"}
 }

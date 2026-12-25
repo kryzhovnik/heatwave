@@ -365,9 +365,10 @@ public actor Steward {
     private func snapshotText(_ wake: String, _ input: FactInput, journal: [String]?) -> String {
         let open = live!.decisions.filter { $0.outcome == nil }
             .map { SnapshotText.open($0, now: input.now, questionMinutes: limits.questionMinutes) }
+        let raised = Set(live!.decisions.map(\.key))
         return SnapshotText.render(
             wake: wake, input: input, findings: live!.findings, uses: live!.uses, open: open,
-            rules: live!.userRules.map(\.text), journal: journal
+            rules: live!.userRules.map(\.text), journal: journal, newAgain: live!.newKeys.intersection(raised)
         )
     }
 

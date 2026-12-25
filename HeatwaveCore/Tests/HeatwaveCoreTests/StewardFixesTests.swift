@@ -112,11 +112,11 @@ private let delivered = StewardEvent.toolResult(id: "t", failed: false)
         await answers(tell, dropped: 2)
         #expect(harness.outbox.notices.count == 1)
         await tick(16.5, cpu: 3000)
-        #expect(isWokenByIt())
+        #expect(isWokenByIt() && session.sent.last!.contains("it is new again"))
         session.emit(.result(.init(text: tell)))
         await harness.settle { harness.outbox.notices.count == 2 }
         await tick(20, cpu: 3000)
-        #expect(!isWokenByIt())
+        #expect(!isWokenByIt() && !session.sent.last!.contains("it is new again"))
         await answers(tell, dropped: 3)
         #expect(harness.outbox.notices.count == 2)
     }

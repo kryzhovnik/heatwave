@@ -12,6 +12,7 @@ import Testing
         var open: [StewardDecision] = []
         var rules: [UserRule] = []
         var journal: [String] = []
+        var newAgain: Set<String> = []
 
         init(_ time: String, wake: String = "timer", pressure: MemoryPressure, swap: (Double, Double)) {
             input = FactInput(now: Scene.date(time))
@@ -75,7 +76,7 @@ import Testing
             return SnapshotText.render(
                 wake: wake, input: input, findings: findings, uses: SessionUse.all(input, findings: findings),
                 open: open.map { SnapshotText.open($0, now: input.now, questionMinutes: config.questionMinutes) },
-                rules: rules.map(\.text), journal: journal
+                rules: rules.map(\.text), journal: journal, newAgain: newAgain
             ) + "\n"
         }
     }
@@ -171,6 +172,14 @@ import Testing
             scene.machine(
                 901, memory: 6, started: Scene.date("09:12", daysAgo: 2), active: Scene.date("11:30"), app: "Claude", appActive: scene.input.now
             )
+            return scene
+        }(),
+        "10-used-and-idle-again": {
+            var scene = Scene("18:20", wake: "problem", pressure: .warning, swap: (9, 10))
+            scene.sessions([(10, "Course build", "busy"), (11, "Chat prototype", "busy")])
+            scene.machine(601, memory: 8, started: Scene.date("09:12", daysAgo: 2), active: Scene.date("14:40"), app: "Docker")
+            scene.journal = ["10:05 vm-docker: idle since 08:10 while memory was short, told the user.", "12:05 vm-docker: outcome unclear, nothing changed in 2 h"]
+            scene.newAgain = ["vm-docker"]
             return scene
         }(),
     ]

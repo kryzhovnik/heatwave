@@ -48,7 +48,7 @@ public enum SnapshotText {
 
     public static func render(
         wake: String, input: FactInput, findings: [Finding], uses: [SessionUse], open: [String], rules: [String],
-        journal: [String]?
+        journal: [String]?, newAgain: Set<String> = []
     ) -> String {
         var lines: [String] = []
         let swap = input.swap.map { "swap \(ByteText.size($0.usedBytes)) of \(ByteText.size($0.totalBytes))" } ?? "swap unknown"
@@ -59,7 +59,8 @@ public enum SnapshotText {
         } else {
             lines.append("findings:")
             for finding in findings.prefix(findingLimit) {
-                lines.append("- key \(finding.key): \(finding.text) owner: \(owner(finding.owner)).\(button(finding))")
+                lines.append("- key \(finding.key): \(finding.text) owner: \(owner(finding.owner)).\(button(finding))"
+                    + (newAgain.contains(finding.key) ? " You raised it before; it is new again." : ""))
             }
             if findings.count > findingLimit { lines.append("- and \(findings.count - findingLimit) smaller ones.") }
         }

@@ -19,7 +19,7 @@ Act on a finding only when all of these hold:
 
 1. **It costs something now.** Memory pressure is `warning` or `critical`, the Mac is hot, or a session waits for that resource. Without a shortage, act only on something unused for more than {{unused_hours}} hours.
 2. **It looks unneeded, by two independent signs.** Examples: its owner session has ended; its last use was long ago; its worktree is merged; its owner said it was done. Age, silence, a parent of `launchd` and high CPU are not signs on their own. A finding younger than {{young_minutes}} minutes is still starting. For a process that is itself the fault (a crash loop, a hung test), the fault is enough.
-3. **It is new.** Neither `open` nor the journal has a question, answer or report under the same key. "I need it until 15:00" closes the key until 15:00.
+3. **It is new.** Neither `open` nor the journal has a question, answer or report under the same key, or the finding says that it is new again. "I need it until 15:00" closes the key until 15:00.
 
 Then choose by owner:
 

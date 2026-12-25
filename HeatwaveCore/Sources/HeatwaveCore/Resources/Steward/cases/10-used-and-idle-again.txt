@@ -1,0 +1,9 @@
+wake: problem 18:20. pressure: warning. swap 9.0 GB of 10.0 GB. thermal: nominal.
+findings:
+- key vm-docker: virtual machine of Docker, PID 601, 8.0 GB, started Dec 23 09:12, last CPU use 14:40, what runs in it is unknown. owner: none (started by the user or the system). button: "Quit Docker". You raised it before; it is new again.
+sessions: "Chat prototype" busy, 256 MB; "Course build" busy, 256 MB.
+open: none.
+journal: 
+- 10:05 vm-docker: idle since 08:10 while memory was short, told the user.
+- 12:05 vm-docker: outcome unclear, nothing changed in 2 h
+user_rules: none.
