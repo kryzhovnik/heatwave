@@ -19,7 +19,7 @@ public enum Rules {
         guard let latest = history.latest else { return [] }
         let ignored = Set(config.ignoreProcesses)
         var problems: [Problem] = []
-        if let heat = phases.measure(.heat, { heat(latest, ignored: ignored, userID: userID) }) { problems.append(heat) }
+        if let heat = phases.measure(.heat, { heat(latest, config: config, ignored: ignored, userID: userID) }) { problems.append(heat) }
         problems += phases.measure(.heavy) {
             heavy(history, latest: latest, config: config, ignored: ignored, now: now, userID: userID)
         }
@@ -30,21 +30,92 @@ public enum Rules {
     // MARK: - Rule 1: heat
 
     /// `fair` is a warning, `serious` and `critical` are critical. The problem names
-    /// the process with the most CPU in the latest snapshot.
-    static func heat(_ snapshot: Snapshot, ignored: Set<String>, userID: UInt32) -> Problem? {
+    /// what uses the most CPU in the latest snapshot: a process, or a simulator with
+    /// everything in it, because one of its many processes tells the user nothing.
+    static func heat(_ snapshot: Snapshot, config: Config, ignored: Set<String>, userID: UInt32) -> Problem? {
         let level = snapshot.thermal.level
         guard level > .normal else { return nil }
-        let top = snapshot.processes
-            .filter { $0.cpuPercent != nil && !ignored.contains($0.name) }
-            .max { $0.cpuPercent! < $1.cpuPercent! }
-        let culprit = top.map { Problem.Culprit(identity: $0.identity, name: $0.name, cpuPercent: $0.cpuPercent!) }
+        let title = switch snapshot.thermal {
+        case .nominal, .fair: "Mac is warm and may slow down"
+        case .serious: "Mac is hot and slowed down"
+        case .critical: "Mac is overheating"
+        }
+        guard let load = topLoad(snapshot, ignored: ignored, userID: userID) else {
+            return Problem(key: "heat", kind: .heat, level: level, title: title, detail: "")
+        }
+        guard load.culprit.cpuPercent >= config.heavy.cpuPercent else {
+            return Problem(
+                key: "heat", kind: .heat, level: level, title: title,
+                detail: "Nothing stands out: the busiest is \(load.culprit.name), \(percent(load.culprit.cpuPercent)) CPU",
+                advice: "No single process to stop. The menu shows the top ones."
+            )
+        }
+        let started = Date(timeIntervalSince1970: Double(load.culprit.identity.startMicros) / 1e6)
+        let age = FindingRules.span(max(0, snapshot.date.timeIntervalSince(started)) / 60)
+        let mostly = load.busiestInSimulator.map { " (mostly \($0))" } ?? ""
+        let advice = switch load.action {
+        case .stop: "Not needed? Shut it down. A fresh simulator calms down in a few minutes."
+        case .kill, .quit: "Kill it only if you do not need it."
+        case nil where load.holdsSessions: "Claude sessions run in it, so Heatwave does not offer to kill it."
+        case nil: "A system process: Heatwave cannot stop it, wait until it finishes."
+        }
         return Problem(
-            key: "heat", kind: .heat, level: level,
-            title: "Thermal state: \(snapshot.thermal.rawValue.capitalized)",
-            detail: culprit.map { "Top process: \($0.name) · \(percent($0.cpuPercent)) CPU" } ?? "",
-            culprit: culprit,
-            action: top.flatMap { $0.uid == userID ? .kill($0.identity, name: $0.name) : nil }
+            key: "heat", kind: .heat, level: level, title: title,
+            detail: "\(load.culprit.name): \(percent(load.culprit.cpuPercent)) CPU\(mostly), started \(age) ago",
+            advice: advice, culprit: load.culprit, action: load.action
         )
+    }
+
+    private struct Load {
+        var culprit: Problem.Culprit
+        var busiestInSimulator: String?
+        var holdsSessions = false
+        var action: Problem.Action?
+    }
+
+    /// To kill a terminal ends every Claude session in it.
+    private static func holdsSessions(_ process: ProcessSample, _ snapshot: Snapshot) -> Bool {
+        FindingRules.Tree(snapshot.processes).descendants(of: process).dropFirst().contains { $0.name == Ancestry.claudeName }
+    }
+
+    private static func killAction(_ process: ProcessSample, _ snapshot: Snapshot, userID: UInt32) -> Problem.Action? {
+        guard process.uid == userID, !holdsSessions(process, snapshot) else { return nil }
+        return .kill(process.identity, name: process.name)
+    }
+
+    private static func topLoad(_ snapshot: Snapshot, ignored: Set<String>, userID: UInt32) -> Load? {
+        func busiest(_ processes: [ProcessSample]) -> ProcessSample? {
+            processes.max { $0.cpuPercent! < $1.cpuPercent! }
+        }
+        // Heatwave is the busiest process for a moment when it starts.
+        let read = snapshot.processes.filter {
+            $0.cpuPercent != nil && !ignored.contains($0.name) && $0.name != Heatwave.name
+        }
+        var inSimulators: Set<ProcessIdentity> = []
+        var loads: [Load] = []
+        if !snapshot.simulators.isEmpty {
+            let tree = FindingRules.Tree(snapshot.processes)
+            for device in snapshot.simulators {
+                guard let root = snapshot.processes.first(where: { $0.identity == device.launchd }) else { continue }
+                let members = Set(tree.descendants(of: root).map(\.identity))
+                inSimulators.formUnion(members)
+                let parts = read.filter { members.contains($0.identity) }
+                loads.append(Load(
+                    culprit: .init(
+                        identity: device.launchd, name: "\(device.displayName) simulator",
+                        cpuPercent: parts.reduce(0) { $0 + $1.cpuPercent! }
+                    ),
+                    busiestInSimulator: busiest(parts)?.name, action: .stop(.simulator(device))
+                ))
+            }
+        }
+        if let top = busiest(read.filter { !inSimulators.contains($0.identity) }) {
+            loads.append(Load(
+                culprit: .init(identity: top.identity, name: top.name, cpuPercent: top.cpuPercent!),
+                holdsSessions: holdsSessions(top, snapshot), action: killAction(top, snapshot, userID: userID)
+            ))
+        }
+        return loads.max { $0.culprit.cpuPercent < $1.culprit.cpuPercent }
     }
 
     // MARK: - Rule 2: heavy process
@@ -88,7 +159,7 @@ public enum Rules {
                 title: "Heavy process: \(process.name)",
                 detail: "\(percent(average)) CPU for \(minutes(window))",
                 culprit: Problem.Culprit(identity: identity, name: process.name, cpuPercent: average),
-                action: process.uid == userID ? .kill(identity, name: process.name) : nil,
+                action: killAction(process, latest, userID: userID),
                 subject: identity
             ))
         }

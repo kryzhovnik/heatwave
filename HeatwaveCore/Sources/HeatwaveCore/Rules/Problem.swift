@@ -19,11 +19,13 @@ public struct Problem: Equatable, Sendable, Identifiable {
     public var key: String
     public var kind: Kind
     public var level: Level
-    /// Notification title, e.g. "Thermal state: Serious", "Heavy process: esbuild".
+    /// Notification title, e.g. "Mac is hot and slowed down", "Heavy process: esbuild".
     public var title: String
-    /// Notification body, e.g. "Top process: esbuild · 86% CPU".
+    /// The facts, e.g. "esbuild: 86% CPU, started 5 min ago".
     public var detail: String
-    /// The process the problem is about (heavy), the top CPU process (heat), or the
+    /// What the user can do about it, when the button alone does not say it.
+    public var advice: String?
+    /// The process the problem is about (heavy), the top CPU process or simulator (heat), or the
     /// newest process of a crash loop with the CPU of the whole loop (loop).
     public var culprit: Culprit?
     /// Nil when there is nothing the user can do (the culprit is not their process).
@@ -43,13 +45,14 @@ public struct Problem: Equatable, Sendable, Identifiable {
 
     public init(
         key: String, kind: Kind, level: Level, title: String, detail: String,
-        culprit: Culprit? = nil, action: Action? = nil, subject: ProcessIdentity? = nil
+        advice: String? = nil, culprit: Culprit? = nil, action: Action? = nil, subject: ProcessIdentity? = nil
     ) {
         self.key = key
         self.kind = kind
         self.level = level
         self.title = title
         self.detail = detail
+        self.advice = advice
         self.culprit = culprit
         self.action = action
         self.subject = subject

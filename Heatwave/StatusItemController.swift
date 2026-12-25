@@ -88,7 +88,8 @@ final class StatusItemController: NSObject {
     /// main actor update, until the menu closes.
     /// The first attempt waits too, so launch finishes before the menu opens.
     func showPopoverWhenPlaced(attempts: Int = 50) {
-        guard attempts > 0 else { return }
+        // An open menu would close and open again.
+        guard attempts > 0, contentItem.view == nil else { return }
         Timer.scheduledTimer(withTimeInterval: 0.1, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }

@@ -54,8 +54,9 @@ private func evaluate(_ history: ProcessHistory, _ config: Config = .default) ->
         #expect(heat.key == "heat")
         #expect(heat.kind == .heat)
         #expect(heat.level == .warning)
-        #expect(heat.title == "Thermal state: Fair")
-        #expect(heat.detail == "Top process: esbuild · 86% CPU")
+        #expect(heat.title == "Mac is warm and may slow down")
+        #expect(heat.detail.hasPrefix("esbuild: 86% CPU, started "))
+        #expect(heat.advice == "Kill it only if you do not need it.")
         #expect(heat.culprit?.name == "esbuild")
         #expect(heat.action == .kill(ProcessIdentity(pid: 10, startMicros: 10_000), name: "esbuild"))
         #expect(heat.action?.title == "Kill esbuild")
@@ -64,7 +65,50 @@ private func evaluate(_ history: ProcessHistory, _ config: Config = .default) ->
     @Test func seriousAndCriticalAreCritical() {
         #expect(problems(.serious, processes).first?.level == .critical)
         #expect(problems(.critical, processes).first?.level == .critical)
-        #expect(problems(.serious, processes).first?.title == "Thermal state: Serious")
+        #expect(problems(.serious, processes).first?.title == "Mac is hot and slowed down")
+    }
+
+    @Test func aSmallLoadIsNotBlamed() throws {
+        let heat = try #require(problems(.fair, [P(pid: 12, name: "ghostty", cpu: 15)]).first)
+        #expect(heat.detail == "Nothing stands out: the busiest is ghostty, 15% CPU")
+        #expect(heat.action == nil && heat.culprit == nil)
+    }
+
+    @Test func heatwaveDoesNotBlameItself() throws {
+        let heat = try #require(problems(.fair, processes + [P(pid: 13, name: "Heatwave", cpu: 300)]).first)
+        #expect(heat.culprit?.name == "esbuild")
+    }
+
+    @Test func aTerminalWithSessionsHasNoKill() throws {
+        let ticks = stride(from: 0.0, through: 320, by: 2).map { time in
+            var tick = snapshot(time, [P(pid: 12, name: "ghostty", cpu: 120), P(pid: 13, name: "zsh"), P(pid: 14, name: "claude")], thermal: .fair)
+            tick.processes[1].ppid = 12
+            tick.processes[2].ppid = 13
+            return tick
+        }
+        let found = evaluate(ProcessHistory(windowSeconds: 400, snapshots: ticks))
+        #expect(found.map(\.kind) == [.heavy, .heat] || found.map(\.kind) == [.heat, .heavy])
+        #expect(found.allSatisfy { $0.action == nil })
+        #expect(found.first { $0.kind == .heat }?.advice?.contains("Claude sessions") == true)
+    }
+
+    @Test func aSimulatorCountsAsOneLoad() throws {
+        let inSimulator = [
+            P(pid: 7, name: "launchd_sim", cpu: 1), P(pid: 20, name: "NewsToday2", cpu: 60), P(pid: 21, name: "PosterBoard", cpu: 40),
+        ]
+        var hot = snapshot(90, inSimulator + processes, thermal: .fair)
+        hot.processes[1].ppid = 7
+        hot.processes[2].ppid = 20
+        let device = SimDevice(udid: "C2097C5F", name: "iPhone 18 Pro", launchd: hot.processes[0].identity)
+        hot.simulators = [device]
+        let heat = try #require(evaluate(ProcessHistory(windowSeconds: 400, snapshots: [hot]), .default).first)
+        #expect(heat.detail == "iPhone 18 Pro simulator: 101% CPU (mostly NewsToday2), started 1 min ago")
+        #expect(heat.action == .stop(.simulator(device)))
+        #expect(heat.notification(startedBySession: "Chat").body == """
+            iPhone 18 Pro simulator: 101% CPU (mostly NewsToday2), started 1 min ago
+            Session: Chat
+            Not needed? Shut it down. A fresh simulator calms down in a few minutes.
+            """)
     }
 
     @Test func rootTopProcessHasNoAction() throws {
@@ -77,7 +121,7 @@ private func evaluate(_ history: ProcessHistory, _ config: Config = .default) ->
         var config = Config.default
         config.ignoreProcesses = ["esbuild"]
         let heat = try #require(problems(.fair, processes, config: config).first)
-        #expect(heat.culprit?.name == "Xcode")
+        #expect(heat.detail.contains("Xcode"))
     }
 
     @Test func noProcessWithCPUStillReportsTheHeat() throws {

@@ -398,6 +398,20 @@ let quiet = #"{"asks": [], "notify": null, "journal": []}"#
         #expect(harness.outbox.state == nil)
     }
 
+    @Test func namesTheSessionBehindAProblem() async {
+        let harness = Harness()
+        let claude = Facts.process(11, "claude"), tool = Facts.process(30, "esbuild", parent: 11), other = Facts.process(31, "Xcode")
+        func heat(_ process: ProcessSample) -> Problem {
+            Problem(key: "heat", kind: .heat, level: .warning, title: "", detail: "", culprit: .init(identity: process.identity, name: process.name, cpuPercent: 90))
+        }
+        #expect(await harness.steward.sessionName(of: heat(tool)) == nil)
+        await harness.steward.tick(Facts.snapshot([claude, tool, other]), problems: [], config: harness.config)
+        #expect(await harness.steward.sessionName(of: heat(tool)) == "Chat")
+        #expect(await harness.steward.sessionName(of: heat(other)) == nil)
+        await harness.steward.turnOff()
+        #expect(await harness.steward.sessionName(of: heat(tool)) == nil)
+    }
+
     @Test func theFirstWakeHasTheFactsAndTheAnswerBecomesANotification() async throws {
         let harness = Harness()
         let session = await harness.begin(#"{"asks": [], "notify": {"key": "left-20", "text": "Сервер забыт."}, "journal": ["left-20: told"]}"#)

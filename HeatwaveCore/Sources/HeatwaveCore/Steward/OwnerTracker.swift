@@ -83,6 +83,7 @@ public struct OwnerTracker: Sendable {
 /// The sessions of this Mac and the last known names of the ended ones.
 public struct SessionBook: Sendable, Equatable {
     public private(set) var live: [ClaudeSession] = []
+    static let unnamedEnded = "a session that ended"
     private var isLoaded = false
     private var byProcess: [ProcessIdentity: ClaudeSession] = [:]
     private var byID: [String: ClaudeSession] = [:]
@@ -112,7 +113,7 @@ public struct SessionBook: Sendable, Equatable {
         if let id = known?.id ?? owner.sessionID, let session = live.first(where: { $0.id == id }) {
             return .session(session)
         }
-        if let claude { return running.contains(claude) ? .unknown : .ended(known?.name ?? "a session that ended") }
+        if let claude { return running.contains(claude) ? .unknown : .ended(known?.name ?? Self.unnamedEnded) }
         return known.map { .ended($0.name) } ?? .unknown
     }
 }

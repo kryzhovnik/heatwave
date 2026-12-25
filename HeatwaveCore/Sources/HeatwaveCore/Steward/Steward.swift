@@ -162,6 +162,21 @@ public actor Steward {
         live!.engine.pause()
     }
 
+    public func sessionName(of problem: Problem) -> String? {
+        guard let live, let latest else { return nil }
+        let owner: ProcessOwner? = if case let .stop(.simulator(device)) = problem.action {
+            live.facts.simulators.use(of: device).owner
+        } else {
+            problem.culprit.flatMap { live.facts.owners.owners[$0.identity] }
+        }
+        switch live.facts.sessions.state(of: owner, running: Set(latest.processes.map(\.identity))) {
+        case let .session(session): return FindingRules.clean(session.name)
+        case .ended(SessionBook.unnamedEnded): return SessionBook.unnamedEnded
+        case let .ended(name): return FindingRules.clean(name) + " (ended)"
+        case .none, .unknown: return nil
+        }
+    }
+
     /// Call when the app quits.
     public func turnOff() {
         guard live != nil else {

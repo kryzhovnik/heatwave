@@ -30,6 +30,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let steward = self?.steward else { return }
                 Task { await steward.leaveAlone(decision: decision) }
             },
+            sessionName: { [weak self] problem in await self?.steward?.sessionName(of: problem) },
+            openMenu: { [weak self] in self?.statusItemController?.showPopoverWhenPlaced() },
             perform: { [model] action in model.perform(action) }
         )
         self.notifications = notifications

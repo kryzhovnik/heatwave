@@ -63,7 +63,8 @@ struct PopoverView: View {
             Text(worst?.summary ?? "Nothing needs attention")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(worst?.kind == .heat ? 4 : 1)
+                .fixedSize(horizontal: false, vertical: true)
             if let error = state.configError {
                 Text("Config error: \(error)")
                     .font(.system(size: 12))
@@ -281,10 +282,10 @@ extension Problem {
         kind == .heat ? "Heat" : titleParts.heading
     }
 
-    /// The grey line under the header: who the problem is about ("PosterBoard on
-    /// iPhone 18 Pro" for a simulator's crash loop).
+    /// The grey text under the header: who the problem is about ("PosterBoard on
+    /// iPhone 18 Pro" for a simulator's crash loop), and for heat what to do.
     var summary: String {
-        if kind == .heat { return detail }
+        if kind == .heat { return [detail, advice].compactMap { $0 }.joined(separator: "\n") }
         return device.map { "\(titleParts.subject) on \($0)" } ?? titleParts.subject
     }
 

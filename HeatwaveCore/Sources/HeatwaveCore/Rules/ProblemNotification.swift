@@ -28,9 +28,12 @@ public struct ProblemNotification: Equatable, Sendable {
 }
 
 extension Problem {
-    public var notification: ProblemNotification {
+    public var notification: ProblemNotification { notification(startedBySession: nil) }
+
+    public func notification(startedBySession session: String?) -> ProblemNotification {
         ProblemNotification(
-            identifier: key, title: title, body: detail,
+            identifier: key, title: title,
+            body: [detail, session.map { "Session: \($0)" }, advice].compactMap { $0 }.joined(separator: "\n"),
             button: action.map { ProblemNotification.Button(categoryID: "action:\($0.buttonTitle)", title: $0.buttonTitle) }
         )
     }

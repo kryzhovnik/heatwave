@@ -27,6 +27,8 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     /// The steward's notices on screen, by identifier.
     private var notices: [String: StewardNotice] = [:]
     private let leaveAlone: @MainActor (_ decision: String) -> Void
+    private let sessionName: @MainActor (Problem) async -> String?
+    private let openMenu: @MainActor () -> Void
     /// Debug (`--leave-alone`): the same for the steward's second button.
     private var leaveAloneOnPost: String?
 
@@ -36,11 +38,15 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     init(
         pressOnPost: String? = nil, leaveAloneOnPost: String? = nil,
         leaveAlone: @escaping @MainActor (_ decision: String) -> Void = { _ in },
+        sessionName: @escaping @MainActor (Problem) async -> String? = { _ in nil },
+        openMenu: @escaping @MainActor () -> Void = {},
         perform: @escaping @MainActor (Problem.Action) -> Void
     ) {
         self.pressOnPost = pressOnPost
         self.leaveAloneOnPost = leaveAloneOnPost
         self.leaveAlone = leaveAlone
+        self.sessionName = sessionName
+        self.openMenu = openMenu
         self.perform = perform
     }
 
@@ -90,18 +96,22 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
             center.removeDeliveredNotifications(withIdentifiers: effects.withdraw)
             center.removePendingNotificationRequests(withIdentifiers: effects.withdraw)
         }
-        let posts = effects.post.map(\.notification)
         for problem in effects.post {
             actions[problem.key] = problem.action
             buttons[problem.key] = problem.notification.button
         }
         let categoriesChanged = registerCategories()
-        guard !posts.isEmpty else { return }
+        guard !effects.post.isEmpty else { return }
         Task {
             // Read the categories back so the daemon has them before the first post
             // that needs a new one.
             if categoriesChanged { _ = await center.notificationCategories() }
-            for notification in posts { await post(notification) }
+            for problem in effects.post {
+                let session = await sessionName(problem)
+                // The steward can take seconds to answer; the problem may be over by now.
+                guard notifier.activeKeys.contains(problem.key) else { continue }
+                await post(problem.notification(startedBySession: session))
+            }
         }
     }
 
@@ -185,17 +195,21 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         let request = UNNotificationRequest(identifier: notification.identifier, content: content, trigger: nil)
         log.notice("""
             post \(notification.identifier, privacy: .public): \(notification.title, privacy: .public) | \
-            \(notification.body, privacy: .public) | button \(notification.button?.title ?? "none", privacy: .public)
+            \(notification.body, privacy: .private) | button \(notification.button?.title ?? "none", privacy: .public)
             """)
         await add(request)
     }
 
-    /// A press on a notification: the action button performs the episode's action;
-    /// a click on the body and "Close" do nothing.
+    /// A press on a notification: the action button performs the episode's action, a
+    /// click on the body opens the menu, "Close" does nothing.
     func respond(key: String, actionIdentifier: String) {
         log.notice("response \(actionIdentifier, privacy: .public) to \(key, privacy: .public)")
         if actionIdentifier == StewardNotice.leaveAloneIdentifier, let notice = notices[key] {
             leaveAlone(notice.decisionID)
+            return
+        }
+        if actionIdentifier == UNNotificationDefaultActionIdentifier {
+            openMenu()
             return
         }
         guard actionIdentifier == ProblemNotification.actionIdentifier else { return }
