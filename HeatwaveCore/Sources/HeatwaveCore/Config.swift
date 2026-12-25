@@ -11,6 +11,7 @@ public struct Config: Equatable, Sendable {
     public var top = Top()
     /// Process names (the `proc_pidpath` basename) that no rule reports.
     public var ignoreProcesses: [String] = []
+    public var steward = Steward()
     public var debug = Debug()
 
     public static let `default` = Config()
@@ -89,6 +90,67 @@ public struct Config: Equatable, Sendable {
         }
     }
 
+    /// The steward: a long-lived Claude session that gets facts about the Mac and asks,
+    /// tells or suggests. Off by default: it uses tokens.
+    public struct Steward: Equatable, Sendable {
+        public var enabled = false
+        /// Start the steward without any tool, so it can send nothing.
+        public var dryRun = false
+        /// The `claude` program; nil looks in the usual places.
+        public var claudePath: String?
+        public var model = "sonnet"
+        /// The model that turns use cases into rules.
+        public var generalizeModel = "opus"
+        /// Minutes between two wakes when nothing happens.
+        public var timerMinutes: Double = 10
+        /// Seconds between two evaluations of the facts.
+        public var checkSeconds: Double = 60
+        /// A new session starts when the context is larger than this.
+        public var contextLimitTokens: Double = 100_000
+        /// A new session starts after the Mac slept this long (life of the prompt cache).
+        public var sleepRestartMinutes: Double = 60
+        /// How long a restart waits for an open question.
+        public var restartWaitMinutes: Double = 10
+        /// A turn without a result after this many seconds counts as a failure.
+        public var turnTimeoutSeconds: Double = 300
+        /// The wait after a failure; it doubles up to `backoffMaxSeconds`.
+        public var backoffSeconds: Double = 30
+        public var backoffMaxSeconds: Double = 1800
+        /// What a new session reads of the journal.
+        public var journalHours: Double = 24
+        public var journalLines: Double = 50
+
+        /// A finding younger than this is still starting.
+        public var youngMinutes: Double = 15
+        /// Unused this long is worth a question while memory is short.
+        public var idleMinutes: Double = 30
+        /// Unused this long is worth a question at any time.
+        public var unusedHours: Double = 12
+        /// A command without CPU for this long may hang.
+        public var hungMinutes: Double = 30
+        /// ... when it also runs this many times longer than usual.
+        public var hungFactor: Double = 10
+        /// Below this, percent of one core over a check interval, a process does nothing.
+        public var idleCPUPercent: Double = 1
+        /// A smaller process without a living session is not worth a wake.
+        public var minMemoryMB: Double = 200
+        /// How long a question stays open without an answer.
+        public var questionMinutes: Double = 30
+        /// The expected queue wait that makes a joint test run worth suggesting.
+        public var jointRunMinutes: Double = 5
+
+        /// When a decision without a clear result is closed as `unclear`.
+        public var outcomeHours: Double = 2
+        /// A shortage this long without any action is recorded as `missed`.
+        public var missedMinutes: Double = 30
+        /// New use cases that start a generalization.
+        public var generalizeCases: Double = 10
+        /// ... or this many days with at least `generalizeMinCases`.
+        public var generalizeDays: Double = 7
+        public var generalizeMinCases: Double = 3
+        public init() {}
+    }
+
     public struct Debug: Equatable, Sendable {
         /// Use this thermal state instead of the real one; nil means the real one.
         public var forceThermalState: ThermalState?
@@ -145,6 +207,7 @@ extension Config {
         switch type {
         case is Double.Type, is Int.Type: "a number"
         case is String.Type: "a string"
+        case is Bool.Type: "true or false"
         // JSONDecoder names any list `[Any]`, whatever its elements.
         case is [Any].Type: "a list"
         default: "an object"
@@ -177,6 +240,7 @@ extension Config {
         }
         if top.windows.isEmpty { problems.append("top.windows must not be empty") }
         for (index, minutes) in top.windows.enumerated() { positive(minutes, "top.windows[\(index)]") }
+        for key in Steward.numbers { positive(steward[keyPath: key.path], "steward.\(key.name)") }
         if !problems.isEmpty { throw ConfigError(problems: problems) }
     }
 
@@ -195,7 +259,7 @@ public struct ConfigError: Error, Equatable, Sendable, CustomStringConvertible {
 
 extension Config: Decodable {
     enum CodingKeys: String, CodingKey {
-        case sample, heavy, loop, ps, episode, top, debug
+        case sample, heavy, loop, ps, episode, top, steward, debug
         case ignoreProcesses = "ignore_processes"
     }
 
@@ -209,6 +273,7 @@ extension Config: Decodable {
         episode = try c.decodeIfPresent(Episode.self, forKey: .episode) ?? d.episode
         top = try c.decodeIfPresent(Top.self, forKey: .top) ?? d.top
         ignoreProcesses = try c.decodeIfPresent([String].self, forKey: .ignoreProcesses) ?? d.ignoreProcesses
+        steward = try c.decodeIfPresent(Steward.self, forKey: .steward) ?? d.steward
         debug = try c.decodeIfPresent(Debug.self, forKey: .debug) ?? d.debug
     }
 }
@@ -307,6 +372,64 @@ extension Config.Top: Decodable {
     }
 }
 
+extension Config.Steward: Decodable {
+    struct Number {
+        var name: String
+        var path: WritableKeyPath<Config.Steward, Double> & Sendable
+    }
+
+    /// Every numeric key: all are greater than 0.
+    static let numbers: [Number] = [
+        Number(name: "timer_minutes", path: \.timerMinutes),
+        Number(name: "check_seconds", path: \.checkSeconds),
+        Number(name: "context_limit_tokens", path: \.contextLimitTokens),
+        Number(name: "sleep_restart_minutes", path: \.sleepRestartMinutes),
+        Number(name: "restart_wait_minutes", path: \.restartWaitMinutes),
+        Number(name: "turn_timeout_seconds", path: \.turnTimeoutSeconds),
+        Number(name: "backoff_seconds", path: \.backoffSeconds),
+        Number(name: "backoff_max_seconds", path: \.backoffMaxSeconds),
+        Number(name: "journal_hours", path: \.journalHours),
+        Number(name: "journal_lines", path: \.journalLines),
+        Number(name: "young_minutes", path: \.youngMinutes),
+        Number(name: "idle_minutes", path: \.idleMinutes),
+        Number(name: "unused_hours", path: \.unusedHours),
+        Number(name: "hung_minutes", path: \.hungMinutes),
+        Number(name: "hung_factor", path: \.hungFactor),
+        Number(name: "idle_cpu_percent", path: \.idleCPUPercent),
+        Number(name: "min_memory_mb", path: \.minMemoryMB),
+        Number(name: "question_minutes", path: \.questionMinutes),
+        Number(name: "joint_run_minutes", path: \.jointRunMinutes),
+        Number(name: "outcome_hours", path: \.outcomeHours),
+        Number(name: "missed_minutes", path: \.missedMinutes),
+        Number(name: "generalize_cases", path: \.generalizeCases),
+        Number(name: "generalize_days", path: \.generalizeDays),
+        Number(name: "generalize_min_cases", path: \.generalizeMinCases),
+    ]
+
+    private struct Key: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(_ name: String) { stringValue = name }
+        init?(stringValue: String) { self.init(stringValue) }
+        init?(intValue: Int) { nil }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        self.init()
+        enabled = try c.decodeIfPresent(Bool.self, forKey: Key("enabled")) ?? enabled
+        dryRun = try c.decodeIfPresent(Bool.self, forKey: Key("dry_run")) ?? dryRun
+        claudePath = try c.decodeIfPresent(String.self, forKey: Key("claude_path"))
+        model = try c.decodeIfPresent(String.self, forKey: Key("model")) ?? model
+        generalizeModel = try c.decodeIfPresent(String.self, forKey: Key("generalize_model")) ?? generalizeModel
+        for number in Self.numbers {
+            if let value = try c.decodeIfPresent(Double.self, forKey: Key(number.name)) {
+                self[keyPath: number.path] = value
+            }
+        }
+    }
+}
+
 extension Config.Debug: Decodable {
     enum CodingKeys: String, CodingKey {
         case forceThermalState = "force_thermal_state"
@@ -386,6 +509,62 @@ extension Config {
 
       // Process names that no rule reports, e.g. ["ffmpeg"].
       ignore_processes: [],
+
+      // The steward: a Claude session that watches shared resources, asks the owner of a
+      // wasted one and tells you about the rest. It uses tokens (see the README).
+      steward: {
+        enabled: false,
+        // Start it without tools: it decides, but can send nothing to other sessions.
+        dry_run: false,
+        // The claude program; null looks in ~/.local/bin, Homebrew and /usr/local/bin.
+        claude_path: null,
+        model: "sonnet",
+        // Turns use cases into rules.
+        generalize_model: "opus",
+        // Minutes between two wakes when nothing happens.
+        timer_minutes: 10,
+        // Seconds between two evaluations of the facts.
+        check_seconds: 60,
+        // A new session starts above this context size, or after the Mac slept this long.
+        context_limit_tokens: 100000,
+        sleep_restart_minutes: 60,
+        // How long a restart waits for an open question.
+        restart_wait_minutes: 10,
+        // A turn longer than this is a failure; the wait after a failure doubles.
+        turn_timeout_seconds: 300,
+        backoff_seconds: 30,
+        backoff_max_seconds: 1800,
+        // What a new session reads of the journal.
+        journal_hours: 24,
+        journal_lines: 50,
+
+        // A finding younger than this is still starting.
+        young_minutes: 15,
+        // Unused this long matters while memory is short; unused_hours matters always.
+        idle_minutes: 30,
+        unused_hours: 12,
+        // A command hangs: no CPU this long, and this many times its usual run.
+        hung_minutes: 30,
+        hung_factor: 10,
+        // Less CPU than this, percent of one core, is no activity.
+        idle_cpu_percent: 1,
+        // A smaller process without a living session is not worth a wake.
+        min_memory_mb: 200,
+        // How long a question stays open without an answer.
+        question_minutes: 30,
+        // Expected queue wait that makes a joint test run worth suggesting.
+        joint_run_minutes: 5,
+
+        // A decision without a clear result closes after this.
+        outcome_hours: 2,
+        // A shortage this long without any action is recorded as missed.
+        missed_minutes: 30,
+        // Rules are made after this many new use cases, or after this many days with
+        // at least generalize_min_cases.
+        generalize_cases: 10,
+        generalize_days: 7,
+        generalize_min_cases: 3,
+      },
 
       debug: {
         // Simulate heat: "nominal", "fair", "serious", "critical", or null for the real state.

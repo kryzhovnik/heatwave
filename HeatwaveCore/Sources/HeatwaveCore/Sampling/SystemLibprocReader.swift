@@ -185,12 +185,17 @@ public final class SystemLibprocReader: LibprocReader {
     }
 
     public func arguments(pid: Int32) -> [String]? {
+        Self.procargs2(pid: pid).flatMap(Self.parseProcargs2)
+    }
+
+    /// The raw `KERN_PROCARGS2` buffer: arguments and environment.
+    static func procargs2(pid: Int32) -> [UInt8]? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
         guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
         var buffer = [UInt8](repeating: 0, count: size)
         guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return nil }
-        return Self.parseProcargs2(Array(buffer.prefix(size)))
+        return Array(buffer.prefix(size))
     }
 
     /// `KERN_PROCARGS2` layout: argc (Int32), the executable path, NUL padding, then

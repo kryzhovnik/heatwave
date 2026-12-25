@@ -68,25 +68,28 @@ public struct Problem: Equatable, Sendable, Identifiable {
         }
     }
 
-    public enum Action: Equatable, Sendable {
+    public enum Action: Equatable, Codable, Sendable {
         /// Kill the process; the executor re-checks pid and start time first.
         case kill(ProcessIdentity, name: String)
         /// Stop what keeps restarting a crash loop (killing the looping child is
         /// useless: the respawner starts it again).
         case stop(Respawner)
+        /// Ask an app to quit, as its Quit command does; the app may ask to save.
+        case quit(ProcessIdentity, name: String)
 
         /// For a tooltip: "Kill esbuild", "Shut down iPhone 18 Pro".
         public var title: String {
             switch self {
             case let .kill(_, name): "Kill \(name)"
             case let .stop(.simulator(device)): "Shut down \(device.displayName)"
+            case let .quit(_, name): "Quit \(name)"
             }
         }
 
         /// Short, for a notification button: "Kill esbuild", "Shut Down".
         public var buttonTitle: String {
             switch self {
-            case .kill: title
+            case .kill, .quit: title
             case .stop(.simulator): "Shut Down"
             }
         }
@@ -94,7 +97,7 @@ public struct Problem: Equatable, Sendable, Identifiable {
 
     /// A known respawner and how to stop it. v1 knows one: a simulator's
     /// `launchd_sim`, stopped by `xcrun simctl shutdown <udid>`.
-    public enum Respawner: Equatable, Sendable {
+    public enum Respawner: Equatable, Codable, Sendable {
         case simulator(SimDevice)
     }
 }

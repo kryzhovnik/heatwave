@@ -14,6 +14,8 @@ import HeatwaveCore
 //   heatwave-probe --quiet               print only when the problems change, and the probe's own CPU
 //                                        (by phase) and the window tops once a minute (for measuring the
 //                                        sampler's cost)
+//   heatwave-probe --facts [SECONDS]     the steward's snapshot of this Mac after SECONDS (default 5);
+//                                        starts no session and sends nothing
 //
 // While a simulator runs, its children are polled every sample.sim_interval_seconds
 // between samples, as in the app.
@@ -138,6 +140,8 @@ extension String {
     print("")
     fflush(stdout)
 }
+
+if CommandLine.arguments.contains("--facts") { printFacts() }
 
 let options = parseOptions()
 var store = ConfigStore(path: options.configPath)
