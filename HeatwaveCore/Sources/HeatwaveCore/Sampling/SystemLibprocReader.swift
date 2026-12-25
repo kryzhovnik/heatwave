@@ -283,12 +283,14 @@ public final class SystemLibprocReader: LibprocReader {
     /// The `proc_pidpath` basename (`comm` is cut at 16 characters); `comm` when the
     /// path is unreadable.
     private static func entry(pid: pid_t, comm: Comm, name commName: String) -> Entry {
+        let path = path(pid: pid)
+        return Entry(name: path.map(displayName(path:)) ?? commName, path: path, comm: comm)
+    }
+
+    static func path(pid: pid_t) -> String? {
         var buffer = [CChar](repeating: 0, count: Int(4 * MAXPATHLEN))
         let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
-        if length > 0 {
-            let path = String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
-            return Entry(name: displayName(path: path), path: path, comm: comm)
-        }
-        return Entry(name: commName, path: nil, comm: comm)
+        guard length > 0 else { return nil }
+        return String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 }

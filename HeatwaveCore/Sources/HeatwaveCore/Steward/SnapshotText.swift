@@ -51,7 +51,7 @@ public enum SnapshotText {
         journal: [String]?
     ) -> String {
         var lines: [String] = []
-        let swap = input.swap.map { "swap \(FindingRules.size($0.usedBytes)) of \(FindingRules.size($0.totalBytes))" } ?? "swap unknown"
+        let swap = input.swap.map { "swap \(ByteText.size($0.usedBytes)) of \(ByteText.size($0.totalBytes))" } ?? "swap unknown"
         lines.append("wake: \(wake) \(FindingRules.clock(input.now, now: input.now)). pressure: \(input.pressure?.rawValue ?? "unknown"). "
             + "\(swap). thermal: \(input.thermal.rawValue).")
         if findings.isEmpty {
@@ -65,7 +65,7 @@ public enum SnapshotText {
         }
         lines += input.queues.map { queue($0) }
         lines.append("sessions: " + (uses.isEmpty ? "none." : uses.map {
-            "\"\(FindingRules.clean($0.name))\" \($0.status ?? "status unknown"), \(FindingRules.size($0.memoryBytes))"
+            "\"\(FindingRules.clean($0.name))\" \($0.status ?? "status unknown"), \(ByteText.size($0.memoryBytes))"
         }.joined(separator: "; ") + "."))
         lines.append("open: " + (open.isEmpty ? "none." : ""))
         lines += open.map { "- \($0)" }

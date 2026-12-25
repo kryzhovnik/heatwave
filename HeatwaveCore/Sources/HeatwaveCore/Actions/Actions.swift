@@ -31,16 +31,7 @@ public struct Actions: Sendable {
         startMicros = { SystemLibprocReader.startMicros(pid: $0) }
         terminate = { Darwin.kill($0, SIGTERM) == 0 ? 0 : errno }
         quitApp = { NSRunningApplication(processIdentifier: $0)?.terminate() ?? false }
-        run = { executable, arguments in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: executable)
-            process.arguments = arguments
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            do { try process.run() } catch { return -1 }
-            process.waitUntilExit()
-            return process.terminationStatus
-        }
+        run = { executable, arguments in (try? Command.run(executable, arguments).status) ?? -1 }
     }
 
     init(

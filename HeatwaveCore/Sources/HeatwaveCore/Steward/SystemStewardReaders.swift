@@ -2,32 +2,6 @@ import Darwin
 import Foundation
 import Security
 
-/// Runs a short command and returns its output; nil when it fails or takes too long.
-enum Command {
-    static func output(
-        _ executable: String, _ arguments: [String], environment: [String: String]? = nil,
-        directory: String? = nil, timeout: Double = 10, anyStatus: Bool = false
-    ) -> (data: Data, status: Int32)? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        if let environment { process.environment = environment }
-        if let directory { process.currentDirectoryURL = URL(fileURLWithPath: directory) }
-        let pipe = Pipe()
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return nil }
-        let watchdog = DispatchWorkItem { process.terminate() }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: watchdog)
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        watchdog.cancel()
-        guard process.terminationReason == .exit, anyStatus || process.terminationStatus == 0 else { return nil }
-        return (data, process.terminationStatus)
-    }
-}
-
 /// Where a program is when the app has no shell PATH.
 public enum ProgramFinder {
     static let directories = [".local/bin", ".claude/local"]
@@ -38,6 +12,12 @@ public enum ProgramFinder {
         isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
     ) -> String? {
         (directories.map { "\(home)/\($0)" } + systemDirectories).map { "\($0)/\(name)" }.first(where: isExecutable)
+    }
+
+    /// `configured`: `steward.claude_path`.
+    public static func claude(_ configured: String?) throws -> String {
+        guard let path = configured ?? find("claude") else { throw StewardFailure("Claude Code was not found; set steward.claude_path") }
+        return path
     }
 
     /// The environment for Claude Code: Heatwave may itself run under a session (in a
@@ -53,9 +33,9 @@ public struct SystemClaudeSessionReader: ClaudeSessionReader {
     public init() {}
 
     public func sessions(claudePath: String?) -> [ClaudeSession]? {
-        guard let path = claudePath ?? ProgramFinder.find("claude"),
+        guard let path = try? ProgramFinder.claude(claudePath),
               let output = Command.output(path, ["agents", "--json"], environment: ProgramFinder.cleanEnvironment()) else { return nil }
-        return ClaudeSession.parse(output.data)
+        return ClaudeSession.parse(output)
     }
 }
 
@@ -86,7 +66,7 @@ public struct SystemHeavyQueueReader: HeavyQueueReader {
     public func status(pool: String) -> String? {
         guard let heavy = ProgramFinder.find("heavy"), FileManager.default.fileExists(atPath: "\(directory)/\(pool)"),
               let output = Command.output(heavy, ["--dir", directory, "--pool", pool, "--status"]) else { return nil }
-        return String(decoding: output.data, as: UTF8.self)
+        return String(decoding: output, as: UTF8.self)
     }
 
     public func log() -> String? {
@@ -103,7 +83,7 @@ public struct SystemGitReader: GitReader {
 
     private func git(_ directory: String, _ arguments: [String]) -> String? {
         Command.output("/usr/bin/git", ["-C", directory] + arguments).map {
-            String(decoding: $0.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
 
@@ -116,7 +96,7 @@ public struct SystemGitReader: GitReader {
     /// `merge-tree` works in memory and exits with 1 on a conflict.
     public func mergesCleanly(directory: String, _ first: String, _ second: String) -> Bool? {
         let arguments = ["-C", directory, "merge-tree", "--write-tree", "--no-messages", first, second]
-        switch Command.output("/usr/bin/git", arguments, anyStatus: true)?.status {
+        switch try? Command.run("/usr/bin/git", arguments, timeout: 10).status {
         case 0: return true
         case 1: return false
         default: return nil
@@ -139,14 +119,7 @@ public struct SystemProcessDetailReader: ProcessDetailReader {
     }
 
     public func name(pid: Int32) -> String? {
-        path(pid: pid).map(SystemLibprocReader.displayName(path:))
-    }
-
-    private func path(pid: Int32) -> String? {
-        var buffer = [CChar](repeating: 0, count: Int(4 * MAXPATHLEN))
-        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
-        guard length > 0 else { return nil }
-        return String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        SystemLibprocReader.path(pid: pid).map(SystemLibprocReader.displayName(path:))
     }
 
     public func arguments(pid: Int32) -> [String]? { libproc.arguments(pid: pid) }

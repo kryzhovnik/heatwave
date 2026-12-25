@@ -155,7 +155,7 @@ public enum FindingRules {
                 ?? "last use unknown"
             return Finding(
                 key: "sim-\(device.udid.prefix(4))", subject: "simulator \(device.displayName) \(device.udid)", kind: .simulator,
-                text: "iOS simulator \"\(clean(device.displayName))\" \(device.udid), \(size(bytes)), "
+                text: "iOS simulator \"\(clean(device.displayName))\" \(device.udid), \(ByteText.size(bytes)), "
                     + "booted \(clock(booted, now: input.now)), \(last), its processes use \(Int(cpu.rounded()))% of one core.",
                 owner: owner, memoryBytes: bytes, lastUse: use.lastUse, target: .simulator(device),
                 action: .stop(.simulator(device)), notable: notable
@@ -213,7 +213,7 @@ public enum FindingRules {
             guard age >= limits.youngMinutes else { return nil }
             return Finding(
                 key: "left-\(process.pid)", subject: name, kind: .forgotten,
-                text: "PID \(process.pid) \"\(clean(command))\"\(place(details)), \(size(bytes)), running \(span(age)), "
+                text: "PID \(process.pid) \"\(clean(command))\"\(place(details)), \(ByteText.size(bytes)), running \(span(age)), "
                     + "\(lastCPU). Its owner session has ended.",
                 owner: owner, memoryBytes: bytes, target: .process(process.identity),
                 action: .kill(process.identity, name: process.name),
@@ -224,7 +224,7 @@ public enum FindingRules {
             let list = ports.map { ":\($0)" }.joined(separator: " ")
             return Finding(
                 key: "server-\(ports[0])", subject: name, kind: .server,
-                text: "server \(list), PID \(process.pid) \"\(clean(command))\"\(place(details)), \(size(bytes)), "
+                text: "server \(list), PID \(process.pid) \"\(clean(command))\"\(place(details)), \(ByteText.size(bytes)), "
                     + "running \(span(age)), \(lastCPU), last request unknown.",
                 owner: owner, memoryBytes: bytes, target: .process(process.identity),
                 action: .kill(process.identity, name: process.name), notable: idle >= limits.unusedHours * 60
@@ -234,7 +234,7 @@ public enum FindingRules {
         if owner == .unknown, idle >= limits.unusedHours * 60, bytes >= limits.minMemoryBytes {
             return Finding(
                 key: "unused-\(process.pid)", subject: name, kind: .unused,
-                text: "PID \(process.pid) \"\(clean(command))\"\(place(details)), \(size(bytes)), running \(span(age)), \(lastCPU).",
+                text: "PID \(process.pid) \"\(clean(command))\"\(place(details)), \(ByteText.size(bytes)), running \(span(age)), \(lastCPU).",
                 owner: owner, memoryBytes: bytes, target: .process(process.identity),
                 action: .kill(process.identity, name: process.name), notable: true
             )
@@ -244,7 +244,7 @@ public enum FindingRules {
               age * 60 >= usual * limits.hungFactor else { return nil }
         return Finding(
             key: "hung-\(process.pid)", subject: name, kind: .hung,
-            text: "PID \(process.pid) \"\(clean(command))\"\(place(details)), \(size(bytes)), running \(span(age)), "
+            text: "PID \(process.pid) \"\(clean(command))\"\(place(details)), \(ByteText.size(bytes)), running \(span(age)), "
                 + "\(lastCPU), usual run \(span(usual / 60)).",
             owner: owner, memoryBytes: bytes, target: .process(process.identity),
             action: .kill(process.identity, name: process.name), notable: true
@@ -274,7 +274,7 @@ public enum FindingRules {
             // Without an app nothing tells two machines apart after a restart.
             subject: isMachine ? "virtual machine \(app?.name ?? "PID \(process.pid)")" : subject(process, details),
             kind: isMachine ? .virtualMachine : .unused,
-            text: "\(what), PID \(process.pid), \(size(own)), started \(clock(started, now: input.now)), "
+            text: "\(what), PID \(process.pid), \(ByteText.size(own)), started \(clock(started, now: input.now)), "
                 + lastActivity([process], input) + (isMachine ? ", what runs in it is unknown." : "."),
             owner: .none, memoryBytes: own, target: .process(process.identity), action: action,
             notable: isMachine
@@ -314,12 +314,6 @@ public enum FindingRules {
     }
 
     static func date(_ identity: ProcessIdentity) -> Date { Date(timeIntervalSince1970: Double(identity.startMicros) / 1e6) }
-
-    /// "4.1 GB", "210 MB".
-    public static func size(_ bytes: UInt64) -> String {
-        let value = Double(bytes) / 1_073_741_824
-        return value >= 1 ? String(format: "%.1f GB", value) : "\(Int((value * 1024).rounded())) MB"
-    }
 
     /// "10 s", "42 min", "3 h 5 min", "11 days".
     static func span(_ minutes: Double) -> String {

@@ -8,17 +8,8 @@ public struct SystemSimulatorReader: SimulatorReader {
     public init() {}
 
     public func deviceNames() -> [String: String] {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-        process.arguments = ["simctl", "list", "-j", "devices"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return [:] }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return [:] }
-        return Self.parse(data)
+        guard let output = try? Command.run("/usr/bin/xcrun", ["simctl", "list", "-j", "devices"]), output.status == 0 else { return [:] }
+        return Self.parse(output.data)
     }
 
     /// `{"devices": {"<runtime>": [{"udid": …, "name": …}, …]}}` → name by UDID.

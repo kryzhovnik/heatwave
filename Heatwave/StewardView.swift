@@ -20,7 +20,7 @@ struct StewardView: View {
             }
             ForEach(state.told, id: \.identifier) { told($0) }
             ForEach(state.uses.filter { $0.memoryBytes > 0 }.prefix(Self.sessionCount)) { use in
-                row(use.name, (use.resources + [Format.bytes(use.memoryBytes)]).joined(separator: ", "))
+                row(use.name, (use.resources + [ByteText.size(use.memoryBytes)]).joined(separator: ", "))
             }
             ForEach(state.questions, id: \.self) { row("Asked: \($0)", "no answer yet") }
             learning(state)
