@@ -226,14 +226,14 @@ public actor Steward {
             recordMiss("memory was short for \(Int(config.missedMinutes)) min and the steward did nothing", input)
         }
 
-        live!.policy.update(input, findings: live!.findings, reopenMinutes: config.criticalReopenMinutes)
+        live!.policy.update(input, findings: live!.findings, limits: limits, reopenMinutes: config.criticalReopenMinutes)
         if live!.policy.reopened != live!.status.keysReopened {
             live!.status.keysReopened = live!.policy.reopened
             save(live!.status, "status.json")
         }
-        let live = live!
+        let live = live!, limits = limits
         let new = self.live!.policy.new(live.findings) { finding in
-            live.userRules.contains { $0.subject == finding.subject } || Self.isSettled(finding, in: live)
+            live.userRules.contains { $0.subject == finding.subject } || Self.isSettled(finding, in: live, limits)
         }
         self.live!.newKeys.formUnion(new.map(\.key))
         self.live!.newKeys.formIntersection(live.findings.map(\.key))
@@ -247,11 +247,13 @@ public actor Steward {
     }
 
     /// The steward already asked or told about this very process or simulator. It stays so
-    /// after the outcome, until critical pressure reopens it.
-    private static func isSettled(_ finding: Finding, in live: Live, kind: StewardDecision.Kind? = nil) -> Bool {
+    /// after the outcome, until critical pressure reopens it or it is used and idle again.
+    private static func isSettled(_ finding: Finding, in live: Live, _ limits: FindingLimits, kind: StewardDecision.Kind? = nil) -> Bool {
         live.decisions.contains { decision in
             guard let old = decision.finding, old.key == finding.key, old.target == finding.target, kind == nil || decision.kind == kind else { return false }
-            return decision.outcome == nil || decision.date > live.policy.reopened ?? .distantPast
+            if decision.outcome == nil { return true }
+            return decision.date > live.policy.reopened ?? .distantPast
+                && !FindingRules.wasUsedAndIsIdleAgain(finding, since: decision.date, live.input!, limits)
         }
     }
 
@@ -574,7 +576,7 @@ public actor Steward {
         }
         // Checked here too, whatever the model decided.
         let obstacle: String? = if live!.userRules.contains(where: { $0.subject == finding.subject }) { "the user wants it left alone" }
-            else if finding.kind == .problem || Self.isSettled(finding, in: live!, kind: .notify) { "the user knows already" }
+            else if finding.kind == .problem || Self.isSettled(finding, in: live!, limits, kind: .notify) { "the user knows already" }
             else if let target = finding.target, live!.input?.has(target) == false { "it is gone" }
             else { nil }
         if let obstacle {

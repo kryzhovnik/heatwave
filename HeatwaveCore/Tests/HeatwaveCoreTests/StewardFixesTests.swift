@@ -89,6 +89,38 @@ private let delivered = StewardEvent.toolResult(id: "t", failed: false)
         #expect(harness.outbox.notices.count == 1)
     }
 
+    @Test func aThingUsedAfterTheNoticeMayBeToldAgain() async {
+        let harness = Harness()
+        let session = await harness.begin(tell)
+        await harness.settle { harness.outbox.notices.count == 1 }
+        func tick(_ hours: Double, cpu: Double) async {
+            var server = harness.server
+            server.cpuSeconds = cpu
+            await harness.steward.tick(Facts.snapshot([server], at: hours * 3600), problems: [], config: harness.config)
+        }
+        func answers(_ text: String, dropped: Int) async {
+            session.emit(.result(.init(text: text)))
+            await harness.settle { harness.journal.filter { $0.contains("dropped") }.count == dropped }
+        }
+        let isWokenByIt = { session.sent.last?.hasPrefix("wake: problem") == true }
+        await tick(3, cpu: 0)
+        await answers(tell, dropped: 1)
+        #expect(!isWokenByIt())
+        // In use now: told again only when it is idle past the limit again.
+        await tick(4, cpu: 3000)
+        #expect(!isWokenByIt())
+        await answers(tell, dropped: 2)
+        #expect(harness.outbox.notices.count == 1)
+        await tick(16.5, cpu: 3000)
+        #expect(isWokenByIt())
+        session.emit(.result(.init(text: tell)))
+        await harness.settle { harness.outbox.notices.count == 2 }
+        await tick(20, cpu: 3000)
+        #expect(!isWokenByIt())
+        await answers(tell, dropped: 3)
+        #expect(harness.outbox.notices.count == 2)
+    }
+
     @Test func anAnswerIsAboutTheSnapshotThatWasSent() async {
         let harness = Harness()
         await harness.tick(0, ended: false)

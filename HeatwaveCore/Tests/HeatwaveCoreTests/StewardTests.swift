@@ -167,7 +167,7 @@ import Testing
             input.pressure = pressure
             input.now = Facts.now.addingTimeInterval(minutes * 60)
             input.processes = [process]
-            policy.update(input, findings: [finding], reopenMinutes: 60)
+            policy.update(input, findings: [finding], limits: FindingLimits(Config.Steward()), reopenMinutes: 60)
             return policy.new([finding], isClosed: { _ in closed }).count
         }
         #expect(new(.warning, closed: true, process: process) == 0)

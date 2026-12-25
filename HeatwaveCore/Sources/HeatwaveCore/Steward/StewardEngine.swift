@@ -141,19 +141,24 @@ public struct StewardEngine: Sendable, Equatable {
 public struct WakePolicy: Sendable, Equatable {
     private struct Seen: Sendable, Equatable {
         var target: Finding.Target?
+        var date: Date
     }
 
     private var seen: [String: Seen] = [:]
     private var pressure: MemoryPressure = .normal
+    private var now = Date.distantPast
     /// When critical pressure last made old findings new.
     public private(set) var reopened: Date?
 
     public init(reopened: Date? = nil) { self.reopened = reopened }
 
     /// Call before `new`: critical pressure is a new situation for what was left alone.
-    public mutating func update(_ input: FactInput, findings: [Finding], reopenMinutes: Double) {
+    public mutating func update(_ input: FactInput, findings: [Finding], limits: FindingLimits, reopenMinutes: Double) {
+        now = input.now
         seen = seen.filter { key, entry in
-            entry.target.map { input.has($0) } ?? findings.contains { $0.key == key }
+            let finding = findings.first { $0.key == key }
+            if let finding, FindingRules.wasUsedAndIsIdleAgain(finding, since: entry.date, input, limits) { return false }
+            return entry.target.map { input.has($0) } ?? (finding != nil)
         }
         let pressure = input.pressure ?? .normal
         defer { self.pressure = pressure }
@@ -165,7 +170,7 @@ public struct WakePolicy: Sendable, Equatable {
 
     public mutating func new(_ findings: [Finding], isClosed: (Finding) -> Bool) -> [Finding] {
         let new = findings.filter { $0.notable && !isClosed($0) && seen[$0.key]?.target != .some($0.target) }
-        for finding in new { seen[finding.key] = Seen(target: finding.target) }
+        for finding in new { seen[finding.key] = Seen(target: finding.target, date: now) }
         return new
     }
 }

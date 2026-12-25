@@ -326,6 +326,11 @@ public enum FindingRules {
         }
     }
 
+    static func wasUsedAndIsIdleAgain(_ finding: Finding, since date: Date, _ input: FactInput, _ limits: FindingLimits) -> Bool {
+        guard finding.notable, let use = finding.lastUse, use > date else { return false }
+        return input.awake.idleSeconds(since: use, now: input.now) / 60 >= idleLimit(finding.kind, input, limits)
+    }
+
     private static func lastCPUUse(_ members: [ProcessSample], _ input: FactInput) -> Date? {
         members.compactMap { input.activity[$0.identity]?.lastActive }.max()
     }
