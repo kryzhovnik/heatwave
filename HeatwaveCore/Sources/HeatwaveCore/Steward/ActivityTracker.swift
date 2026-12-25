@@ -74,6 +74,8 @@ public struct CommandHistory: Codable, Sendable, Equatable {
 /// like secrets, which programs often get as arguments.
 public enum CommandLineText {
     static let limit = 400
+    /// The patterns below are slow on a long word, such as inline base64.
+    static let readLimit = 2_000
     static let hidden = "***"
     private static let secretWords = [
         "secret", "token", "password", "passwd", "pwd", "api-?_?key", "auth", "credential", "private", "access-?_?key",
@@ -90,19 +92,23 @@ public enum CommandLineText {
         (pattern("://[^/\\s@]+@"), "://\(hidden)@"),
         (pattern("(authorization[\"']?(?:=|:\\s*)[\"']?)(?:(?:bearer|basic|digest|token|negotiate)\\s+)?[^\\s\"']+"), "$1\(hidden)"),
         (pattern("\\b(bearer)\\s+[^\\s\"']+"), "$1 \(hidden)"),
-        (pattern("([\\w-]*(?:\(secretWords))[\\w-]*[\"']?(?:=|:\\s*))(?:\"[^\"]*\"|'[^']*'|[^\\s\"'&;]+)"), "$1\(hidden)"),
-        (pattern("((?:^|\\s)--?[\\w-]*(?:\(secretWords))[\\w-]*\\s+)[^-\\s]\\S*"), "$1\(hidden)"),
+        (pattern("([\\w-]{0,100}(?:\(secretWords))[\\w-]{0,100}[\"']?(?:=|:\\s*))(?:\"[^\"]*(?:\"|$)|'[^']*(?:'|$)|[^\\s\"'&;]+)"), "$1\(hidden)"),
+        (pattern("((?:^|\\s)--?[\\w-]{0,100}(?:\(secretWords))[\\w-]{0,100}\\s+)[^-\\s]\\S*"), "$1\(hidden)"),
     ]
 
-    /// For a command that is known only as one string, such as a line of a log.
-    public static func text(_ commandLine: String) -> String {
-        text(commandLine.split(separator: " ").map(String.init))
+    /// Drops the word at the cut: the start of a secret may no longer look like one, such
+    /// as `://user:pass` without its `@`.
+    private static func cut(_ text: String) -> String {
+        guard text.utf8.count > readLimit else { return text }
+        let start = text.prefix(readLimit)
+        return start[..<(start.lastIndex(where: \.isWhitespace) ?? start.startIndex)] + " …"
     }
 
     public static func text(_ arguments: [String]) -> String {
         // Values with spaces are whole only here, before the arguments are joined.
         var hideNext = false
-        let words = arguments.map { argument -> String in
+        let words = arguments.prefix(readLimit).map { argument -> String in
+            let argument = cut(argument)
             let isFlag = argument.hasPrefix("-")
             defer { hideNext = isFlag && !argument.contains("=") && matches(secretName, argument) }
             if hideNext, !isFlag { return hidden }
@@ -111,7 +117,12 @@ public enum CommandLineText {
             }
             return argument
         }
-        var line = words.joined(separator: " ").split(separator: " ").joined(separator: " ")
+        return text(words.joined(separator: " "))
+    }
+
+    /// For a command that is known only as one string, such as a line of a log.
+    public static func text(_ commandLine: String) -> String {
+        var line = cut(commandLine).split(separator: " ").joined(separator: " ")
         for (pattern, template) in hiding {
             line = pattern.stringByReplacingMatches(in: line, range: NSRange(line.startIndex..., in: line), withTemplate: template)
         }

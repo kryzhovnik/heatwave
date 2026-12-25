@@ -57,6 +57,30 @@ import Testing
         #expect(found.first { $0.key == "unused-43" }?.action == .kill(tool.identity, name: "sourcekit-lsp"))
     }
 
+    @Test func aLongCommandLineIsReadInTime() {
+        let run = String(repeating: "aB3x", count: 10_000)
+        for arguments in [["node", "-e", run], ["node", "--\(run)", "x"], ["zsh", "-c", String(repeating: "token", count: 8_000)], ["\(run)=1"]] {
+            let time = ContinuousClock().measure { _ = CommandLineText.text(arguments) }
+            #expect(time < .seconds(1))
+        }
+        #expect(ContinuousClock().measure { _ = CommandLineText.text("node " + run) } < .seconds(1))
+    }
+
+    @Test func aSecretAcrossTheCutIsHidden() {
+        let filler = "API_TOKEN=" + String(repeating: "a", count: CommandLineText.readLimit - 60)
+        for secret in [
+            "redis://user:hunter2hunter2hunter2hunter2hunter2hunter2hunter2hunter2@host", "PASSWORD='hunter2 hunter2 hunter2 hunter2 hunter2 hunter2 hunter2'",
+            "--password hunter2hunter2hunter2hunter2hunter2hunter2hunter2hunter2", "Authorization: Bearer hunter2hunter2hunter2hunter2hunter2hunter2",
+        ] {
+            let script = "\(filler) \(secret) next"
+            let spaced = filler + String(repeating: " ", count: 20) + secret
+            for text in [CommandLineText.text(["zsh", "-c", script]), CommandLineText.text(script), CommandLineText.text(["zsh", "-c", spaced, "next"])] {
+                #expect(text.contains("API_TOKEN=***") && !text.contains("hunter2"), "\(text)")
+            }
+        }
+        #expect(!CommandLineText.text(["x", "--token", String(repeating: "hunter2 ", count: 1000)]).contains("hunter2"))
+    }
+
     @Test func aMissingListOfSessionsEndsNobody() {
         let server = Facts.process(20, "node", age: 60, memory: 900 << 20)
         #expect(findings([server], details: FakeDetails(sessions: [20: "live"]), sessions: nil, awake: 1).allSatisfy { $0.kind != .forgotten })
