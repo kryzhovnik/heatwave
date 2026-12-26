@@ -84,12 +84,19 @@ struct StewardView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
             ForEach(state.uses.prefix(Self.sessionCount)) { use in
-                row(
-                    use.name + (use.appWithoutTerminal.map { " · \($0)" } ?? ""),
-                    (use.resources + [ByteText.size(use.memoryBytes)]).joined(separator: ", ")
-                )
-                .contentShape(Rectangle())
-                .help(use.directory.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "")
+                VStack(alignment: .leading, spacing: 1) {
+                    row(
+                        use.name + (use.appWithoutTerminal.map { " · \($0)" } ?? ""),
+                        (use.resources + [ByteText.size(use.memoryBytes)]).joined(separator: ", ")
+                    )
+                    if let directory = use.directory {
+                        Text((directory as NSString).abbreviatingWithTildeInPath)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
             }
         }
     }
