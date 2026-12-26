@@ -27,6 +27,22 @@ public enum Ancestry {
         }
         return sessionID.map { Caller(sessionID: $0) }
     }
+
+    private static let shells: Set<String> = ["login", "zsh", "bash", "fish", "sh", "tmux"]
+
+    /// A shell below the app is the sign of a terminal. `AppKind` cannot tell: some terminals
+    /// declare no more than the category "developer tools", as apps such as bb do.
+    static func appWithoutTerminal(of pid: Int32, _ byPID: [Int32: ProcessSample]) -> String? {
+        var current = byPID[pid]?.ppid
+        for _ in 0..<40 {
+            guard let process = current.flatMap({ byPID[$0] }), !shells.contains(process.name) else { return nil }
+            if let bundle = process.path.flatMap(FactCollector.bundle) {
+                return ((bundle as NSString).lastPathComponent as NSString).deletingPathExtension
+            }
+            current = process.ppid
+        }
+        return nil
+    }
 }
 
 /// Remembers which Claude session started each process. The answer is found while the

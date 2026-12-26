@@ -8,13 +8,20 @@ public struct SessionUse: Codable, Sendable, Equatable, Identifiable {
     public var memoryBytes: UInt64
     /// Names of its simulators and ports of its servers.
     public var resources: [String]
+    public var appWithoutTerminal: String?
+    public var directory: String?
 
-    public init(id: String, name: String, status: String?, memoryBytes: UInt64, resources: [String]) {
+    public init(
+        id: String, name: String, status: String?, memoryBytes: UInt64, resources: [String],
+        appWithoutTerminal: String? = nil, directory: String? = nil
+    ) {
         self.id = id
         self.name = name
         self.status = status
         self.memoryBytes = memoryBytes
         self.resources = resources
+        self.appWithoutTerminal = appWithoutTerminal
+        self.directory = directory
     }
 
     /// Largest first. A session's own `claude` counts.
@@ -36,8 +43,12 @@ public struct SessionUse: Codable, Sendable, Equatable, Identifiable {
                 resources[session.id, default: []].append(finding.key.replacingOccurrences(of: "server-", with: "server :"))
             }
         }
+        let byPID = Dictionary(input.processes.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
         return input.sessions.live.map {
-            SessionUse(id: $0.id, name: $0.name, status: $0.status, memoryBytes: memory[$0.id] ?? 0, resources: resources[$0.id] ?? [])
+            SessionUse(
+                id: $0.id, name: $0.name, status: $0.status, memoryBytes: memory[$0.id] ?? 0, resources: resources[$0.id] ?? [],
+                appWithoutTerminal: $0.pid.flatMap { Ancestry.appWithoutTerminal(of: $0, byPID) }, directory: $0.cwd
+            )
         }.sorted { ($0.memoryBytes, $1.name) > ($1.memoryBytes, $0.name) }
     }
 

@@ -591,6 +591,23 @@ let quiet = #"{"asks": [], "notify": null, "journal": []}"#
         let use = SessionUse(id: "a", name: "Chat", status: nil, memoryBytes: megabytes * 1_048_576, resources: resources)
         #expect(use.isNotable(minMemoryMB: 500) == shown)
     }
+
+    @Test func aSessionOutsideATerminalNamesItsApp() {
+        let bb = "/Applications/bb.app/Contents/MacOS/bb", ghostty = "/Applications/Ghostty.app/Contents/MacOS/ghostty"
+        var input = FactInput(now: Facts.now)
+        input.processes = [
+            Facts.process(100, "bb", path: bb), Facts.process(101, "bb", parent: 100, path: bb), Facts.process(11, "claude", parent: 101),
+            Facts.process(200, "ghostty", path: ghostty), Facts.process(201, "login", parent: 200, uid: 0),
+            Facts.process(202, "zsh", parent: 201), Facts.process(12, "claude", parent: 202),
+            Facts.process(13, "claude"),
+        ]
+        var inApp = Facts.session(11, "In bb")
+        inApp.cwd = "/code/shop"
+        input.sessions.update([inApp, Facts.session(12, "In a terminal"), Facts.session(13, "Detached")]) { _ in nil }
+        let uses = Dictionary(uniqueKeysWithValues: SessionUse.all(input, findings: []).map { ($0.name, $0) })
+        #expect(uses.mapValues(\.appWithoutTerminal) == ["In bb": "bb", "In a terminal": nil, "Detached": nil])
+        #expect(uses["In bb"]?.directory == "/code/shop")
+    }
 }
 
 @Suite struct StewardProcessTests {
