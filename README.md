@@ -8,7 +8,7 @@ It started after an iOS simulator stayed booted overnight with `PosterBoard` cra
 
 ## What it watches
 
-- **Heat** — macOS thermal state above `nominal` (`fair` is a warning; `serious` and `critical` are critical), naming the highest-CPU process.
+- **Heat** — macOS thermal state above `nominal` (`fair` is a warning; `serious` and `critical` are critical), naming what used the most CPU over the last 5 minutes: an app, a simulator, or everything a Claude Code session started. With the steward on it also names the command, the session, and when a queued run usually ends.
 - **Heavy process** — a process averaging at least 80% of one core over 5 minutes (warning).
 - **Crash loop** — a process under `launchd_sim` or `launchd` spawning at least 4 new PIDs per 30 s and using at least 30% of one core together, averaged over 180 s (critical).
 
@@ -20,7 +20,7 @@ A problem clears once its condition fails for 60 s, or right away when the proce
 - **Menu** — current thermal state, total CPU, memory used, active problems with an `(x)` button for each action, Top CPU (3 rows with a `1m` / `5m` / `10m` switcher), Top Memory (3 rows), and Heatwave's own background CPU in the footer.
 - **Notifications** — one notification per problem episode with an action button (`Kill <name>` or `Shut Down`), withdrawn automatically when the problem clears.
 
-Actions re-check the target's PID and start time before acting, so a reused PID is never touched. Killing sends `SIGTERM` (only for processes owned by your user); stopping a simulator runs `xcrun simctl shutdown`.
+Actions re-check the target's PID and start time before acting, so a reused PID is never touched. Killing sends `SIGTERM` (only for processes owned by your user that are not part of macOS); stopping a simulator runs `xcrun simctl shutdown`.
 
 ## The steward
 
@@ -72,6 +72,12 @@ Changes reload on the next sample without a restart. If the file has a syntax or
 
 ```json5
 {
+  heat: {
+    minutes: 5,           // the cause is what used the most CPU over this long
+    warmup_seconds: 60,   // no cause is named earlier after the start
+    cpu_percent: 80,      // percent of one core that makes a cause
+    share_percent: 50,    // or this part of all CPU, for a short run at that rate
+  },
   heavy: {
     cpu_percent: 80,      // percent of one core
     minutes: 5,

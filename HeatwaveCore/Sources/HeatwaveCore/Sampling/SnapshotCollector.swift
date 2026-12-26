@@ -13,7 +13,7 @@ public struct SamplingParameters: Sendable, Equatable {
     /// How much history to keep: the longest rule window plus one ps interval and a
     /// tick, so a 5-minute rule on a root process has a reading old enough.
     public var windowSeconds: Double = 300 + 30 + 2 * 2
-    /// The longest of `top.windows`, in seconds: how much history `CPUWindow` keeps.
+    /// The longest of `top.windows` and `heat.minutes`, in seconds: how much history `CPUWindow` keeps.
     public var topWindowSeconds: Double = 600
     /// `top.windows`, sorted, each once (`Config.Top.choices`).
     public var topMinutes: [Double] = [1, 5, 10]
@@ -33,7 +33,7 @@ public struct SamplingParameters: Sendable, Equatable {
         psOpenIntervalSeconds = config.ps.openIntervalSeconds
         let longestRule = max(config.heavy.minutes * 60, config.loop.windowSeconds + config.loop.sustainSeconds)
         windowSeconds = longestRule + config.ps.intervalSeconds + 2 * config.sample.intervalSeconds
-        topWindowSeconds = (config.top.windows.max() ?? 0) * 60
+        topWindowSeconds = max(config.top.windows.max() ?? 0, config.heat.minutes) * 60
         topMinutes = config.top.choices
         forceThermalState = config.debug.forceThermalState
         self.psEveryTick = psEveryTick

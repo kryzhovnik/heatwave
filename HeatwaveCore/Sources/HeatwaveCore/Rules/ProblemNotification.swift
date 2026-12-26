@@ -28,13 +28,36 @@ public struct ProblemNotification: Equatable, Sendable {
 }
 
 extension Problem {
-    public var notification: ProblemNotification { notification(startedBySession: nil) }
-
-    public func notification(startedBySession session: String?) -> ProblemNotification {
+    public func notification(_ background: ProblemBackground? = nil) -> ProblemNotification {
         ProblemNotification(
-            identifier: key, title: title,
-            body: [detail, session.map { "Session: \($0)" }, advice].compactMap { $0 }.joined(separator: "\n"),
+            identifier: key, title: title, body: text(background, expectation: background?.expectation),
             button: action.map { ProblemNotification.Button(categoryID: "action:\($0.buttonTitle)", title: $0.buttonTitle) }
         )
+    }
+
+    /// `expectation` is true at one moment only: the menu, which stays open, leaves it out.
+    public func text(_ background: ProblemBackground? = nil, expectation: String? = nil) -> String {
+        // The menu can show a later cause than the one the steward looked up.
+        guard let background, background.isAbout(self) else { return [detail, advice].compactMap { $0 }.joined(separator: "\n") }
+        var detail = detail
+        if let command = background.command, let culprit, detail.hasPrefix(culprit.name + ":") {
+            detail = command + detail.dropFirst(culprit.name.count)
+        }
+        return [detail, background.session.map { "Session: \($0)" }, expectation ?? advice]
+            .compactMap { $0 }.joined(separator: "\n")
+    }
+}
+
+/// What only the steward knows about a problem's culprit; the rules see just processes.
+public struct ProblemBackground: Equatable, Sendable {
+    var culprit: Problem.Culprit?
+    public var session: String?
+    /// "bin/rails test:system in duck".
+    public var command: String?
+    /// How long the command still runs, from its earlier runs in the `heavy` queue.
+    public var expectation: String?
+
+    func isAbout(_ problem: Problem) -> Bool {
+        problem.culprit?.identity == culprit?.identity && problem.culprit?.command == culprit?.command
     }
 }

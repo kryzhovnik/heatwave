@@ -83,8 +83,8 @@ import Testing
         for number in Config.Steward.numbers {
             #expect(Config.defaultFileText.contains("\(number.name):"), "missing \(number.name)")
         }
-        // Heavy and loop have one, and the steward an idle_cpu_percent; both sample and ps have one.
-        #expect(Config.defaultFileText.components(separatedBy: "cpu_percent:").count - 1 == 3)
+        // Heat, heavy and loop have one, and the steward an idle_cpu_percent; both sample and ps have one.
+        #expect(Config.defaultFileText.components(separatedBy: "cpu_percent:").count - 1 == 4)
         #expect(Config.defaultFileText.components(separatedBy: " interval_seconds:").count - 1 == 2)
     }
 

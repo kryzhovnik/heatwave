@@ -27,6 +27,7 @@ actor Sampler {
     private var phases = PhaseCost()
     private let log = Logger(subsystem: "io.samsonov.Heatwave", category: "Sampler")
     private let userID = getuid()
+    private var loggedPsError: String?
     private let publish: @MainActor @Sendable (MonitorState) -> Void
     /// Gets every sample with its problems and the config: the steward.
     private let observe: @Sendable (StewardSample) -> Void
@@ -108,8 +109,12 @@ actor Sampler {
             collector.parameters = parameters()
         }
         let snapshot = collector.tick()
+        if collector.psError != loggedPsError {
+            loggedPsError = collector.psError
+            log.error("ps: \(self.loggedPsError ?? "works again", privacy: .public)")
+        }
         let found = Rules.evaluate(
-            history: collector.history, config: store.config, now: snapshot.time, userID: userID, phases: &phases
+            history: collector.history, window: collector.cpuWindow, config: store.config, now: snapshot.time, userID: userID, phases: &phases
         )
         let problems = phases.measure(.publish) {
             episodes.update(found, latest: snapshot, clearSeconds: store.config.episode.clearSeconds)

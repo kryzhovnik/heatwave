@@ -4,6 +4,7 @@ import Foundation
 /// overrides only the keys it has.
 public struct Config: Equatable, Sendable {
     public var sample = Sample()
+    public var heat = Heat()
     public var heavy = Heavy()
     public var loop = Loop()
     public var ps = Ps()
@@ -23,6 +24,14 @@ public struct Config: Equatable, Sendable {
         public var intervalSeconds: Double = 2
         /// Seconds between two polls of a simulator's children while any `launchd_sim` exists.
         public var simIntervalSeconds: Double = 1
+        public init() {}
+    }
+
+    public struct Heat: Equatable, Sendable {
+        public var minutes: Double = 5
+        public var warmupSeconds: Double = 60
+        public var cpuPercent: Double = 80
+        public var sharePercent: Double = 50
         public init() {}
     }
 
@@ -139,6 +148,8 @@ public struct Config: Equatable, Sendable {
         public var hungMinutes: Double = 30
         /// ... when it also runs this many times longer than usual.
         public var hungFactor: Double = 10
+        /// A queued command that runs this many times longer than usual is worth a look.
+        public var lateFactor: Double = 3
         /// Below this, percent of one core over a check interval, a process does nothing.
         public var idleCPUPercent: Double = 1
         /// A smaller process without a living session is not worth a wake.
@@ -244,6 +255,10 @@ extension Config {
         }
         positive(sample.intervalSeconds, "sample.interval_seconds")
         positive(sample.simIntervalSeconds, "sample.sim_interval_seconds")
+        positive(heat.minutes, "heat.minutes")
+        positive(heat.warmupSeconds, "heat.warmup_seconds")
+        percent(heat.cpuPercent, "heat.cpu_percent")
+        percent(heat.sharePercent, "heat.share_percent")
         percent(heavy.cpuPercent, "heavy.cpu_percent")
         positive(heavy.minutes, "heavy.minutes")
         if loop.minPids < 2 { problems.append("loop.min_pids must be at least 2, got \(loop.minPids)") }
@@ -291,7 +306,7 @@ public struct ConfigError: Error, Equatable, Sendable, CustomStringConvertible {
 
 extension Config: Decodable {
     enum CodingKeys: String, CodingKey {
-        case sample, heavy, loop, ps, episode, top, steward, debug
+        case sample, heat, heavy, loop, ps, episode, top, steward, debug
         case ignoreProcesses = "ignore_processes"
     }
 
@@ -299,6 +314,7 @@ extension Config: Decodable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Config()
         sample = try c.decodeIfPresent(Sample.self, forKey: .sample) ?? d.sample
+        heat = try c.decodeIfPresent(Heat.self, forKey: .heat) ?? d.heat
         heavy = try c.decodeIfPresent(Heavy.self, forKey: .heavy) ?? d.heavy
         loop = try c.decodeIfPresent(Loop.self, forKey: .loop) ?? d.loop
         ps = try c.decodeIfPresent(Ps.self, forKey: .ps) ?? d.ps
@@ -321,6 +337,24 @@ extension Config.Sample: Decodable {
         let d = Self()
         intervalSeconds = try c.decodeIfPresent(Double.self, forKey: .intervalSeconds) ?? d.intervalSeconds
         simIntervalSeconds = try c.decodeIfPresent(Double.self, forKey: .simIntervalSeconds) ?? d.simIntervalSeconds
+    }
+}
+
+extension Config.Heat: Decodable {
+    enum CodingKeys: String, CodingKey {
+        case minutes
+        case warmupSeconds = "warmup_seconds"
+        case cpuPercent = "cpu_percent"
+        case sharePercent = "share_percent"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Self()
+        minutes = try c.decodeIfPresent(Double.self, forKey: .minutes) ?? d.minutes
+        warmupSeconds = try c.decodeIfPresent(Double.self, forKey: .warmupSeconds) ?? d.warmupSeconds
+        cpuPercent = try c.decodeIfPresent(Double.self, forKey: .cpuPercent) ?? d.cpuPercent
+        sharePercent = try c.decodeIfPresent(Double.self, forKey: .sharePercent) ?? d.sharePercent
     }
 }
 
@@ -436,6 +470,7 @@ extension Config.Steward: Decodable {
         Number(name: "unused_hours", path: \.unusedHours, bounds: [4, 72]),
         Number(name: "hung_minutes", path: \.hungMinutes, bounds: [10, 240]),
         Number(name: "hung_factor", path: \.hungFactor),
+        Number(name: "late_factor", path: \.lateFactor),
         Number(name: "idle_cpu_percent", path: \.idleCPUPercent),
         Number(name: "min_memory_mb", path: \.minMemoryMB),
         Number(name: "menu_session_mb", path: \.menuSessionMB),
@@ -512,6 +547,18 @@ extension Config {
         interval_seconds: 2,
         // Seconds between two polls of a simulator's processes while a simulator runs.
         sim_interval_seconds: 1,
+      },
+
+      // Rule 1: the Mac is warm or hot. These name the cause.
+      heat: {
+        // Heat builds up over minutes, so the cause is what used the most CPU over this long.
+        minutes: 5,
+        // After its start Heatwave names no cause before it watched this long.
+        warmup_seconds: 60,
+        // A cause used at least this much, percent of one core...
+        cpu_percent: 80,
+        // ...or ran shorter at this rate and used this part of all CPU.
+        share_percent: 50,
       },
 
       // Rule 2: one process holds a core for a long time.
@@ -603,6 +650,8 @@ extension Config {
         // A command hangs: no CPU this long, and this many times its usual run.
         hung_minutes: 30,
         hung_factor: 10,
+        // A queued command this many times over its usual run is worth a look.
+        late_factor: 3,
         // Less CPU than this, percent of one core, is no activity.
         idle_cpu_percent: 1,
         // A smaller process without a living session is not worth a wake.

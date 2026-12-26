@@ -298,12 +298,14 @@ final class FakeRunner: StewardRunner {
 struct FakeReaders: ClaudeSessionReader, MachineReader, HeavyQueueReader {
     var list: [ClaudeSession]? = []
     var calls = Counter()
+    var statuses: [String: String] = [:]
+    var queueLog: String?
     func sessions(claudePath: String?) -> [ClaudeSession]? { calls.add(); return list }
     func pressure() -> MemoryPressure? { calls.add(); return .warning }
     func swap() -> SwapUse? { nil }
     func bootDate() -> Date? { nil }
-    func status(pool: String) -> String? { calls.add(); return nil }
-    func log() -> String? { nil }
+    func status(pool: String) -> String? { calls.add(); return statuses[pool] }
+    func log() -> String? { queueLog }
 }
 
 final class Counter: Sendable {
@@ -328,10 +330,12 @@ final class Harness: Sendable {
     let claude = Facts.process(10, "claude", age: 600)
     let server = Facts.process(20, "node", parent: 10, age: 60, memory: 900 << 20)
 
-    init(runner: FakeRunner = FakeRunner()) {
+    init(
+        runner: FakeRunner = FakeRunner(), details: FakeDetails = FakeDetails(), statuses: [String: String] = [:], queueLog: String? = nil
+    ) {
         self.runner = runner
-        let fake = FakeReaders(list: [Facts.session(11, "Chat")], calls: calls)
-        let readers = FactReaders(details: FakeDetails(), sessions: fake, machine: fake, queue: fake, git: FakeGit())
+        let fake = FakeReaders(list: [Facts.session(11, "Chat")], calls: calls, statuses: statuses, queueLog: queueLog)
+        let readers = FactReaders(details: details, sessions: fake, machine: fake, queue: fake, git: FakeGit())
         let box = Outbox()
         let starts = calls
         steward = Steward(directory: directory, readers: readers, runner: runner, logSource: { FakeLog(starts: starts) }, userID: Facts.user) { box.add($0) }
@@ -404,12 +408,32 @@ let quiet = #"{"asks": [], "notify": null, "journal": []}"#
         func heat(_ process: ProcessSample) -> Problem {
             Problem(key: "heat", kind: .heat, level: .warning, title: "", detail: "", culprit: .init(identity: process.identity, name: process.name, cpuPercent: 90))
         }
-        #expect(await harness.steward.sessionName(of: heat(tool)) == nil)
+        #expect(await harness.steward.background(of: heat(tool))?.session == nil)
         await harness.steward.tick(Facts.snapshot([claude, tool, other]), problems: [], config: harness.config)
-        #expect(await harness.steward.sessionName(of: heat(tool)) == "Chat")
-        #expect(await harness.steward.sessionName(of: heat(other)) == nil)
+        #expect(await harness.steward.background(of: heat(tool))?.session == "Chat")
+        #expect(await harness.steward.background(of: heat(other))?.session == nil)
         await harness.steward.turnOff()
-        #expect(await harness.steward.sessionName(of: heat(tool)) == nil)
+        #expect(await harness.steward.background(of: heat(tool))?.session == nil)
+    }
+
+    @Test(arguments: [("40s", "Usually ends in about 1 min. Nothing to do."), ("9m", "It usually takes 2 min: ask the session to check it.")])
+    func aQueuedCommandHasItsTextAndItsUsualDuration(running: String, expectation: String) async throws {
+        let arguments = ["heavy", "--pool", "suite", "--slots", "1", "--", "/x/duck/bin/heavy", "--when-free", "bin/rails", "test:system"]
+        let harness = Harness(
+            details: FakeDetails(argumentsByPID: [40: arguments], directories: [40: "/x/duck"]),
+            statuses: ["suite": "slot 0: held by pid 40 for \(running): bin/rails"],
+            queueLog: #"{"pool":"suite","command":"/y/bin/heavy --when-free bin/rails test:system","cwd":"/y","ran_ms":120000,"exit":0}"#
+        )
+        let claude = Facts.process(11, "claude"), heavy = Facts.process(40, "heavy", parent: 11)
+        let shell = Facts.process(41, "bash", parent: 40), ruby = Facts.process(42, "ruby", parent: 41)
+        await harness.steward.tick(Facts.snapshot([claude, heavy, shell, ruby]), problems: [], config: harness.config)
+        let problem = Problem(
+            key: "heat", kind: .heat, level: .warning, title: "", detail: "ruby: 400% CPU", advice: "Ask.",
+            culprit: .init(identity: claude.identity, name: "ruby", cpuPercent: 400, command: ruby.identity)
+        )
+        let background = await harness.steward.background(of: problem)
+        #expect(problem.notification(background).body == "bin/rails test:system in duck: 400% CPU\nSession: Chat\n\(expectation)")
+        await harness.steward.turnOff()
     }
 
     @Test func theFirstWakeHasTheFactsAndTheAnswerBecomesANotification() async throws {

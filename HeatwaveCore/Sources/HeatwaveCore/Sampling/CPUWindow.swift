@@ -46,6 +46,8 @@ public struct CPUWindow: Sendable {
     private struct Process: Sendable {
         /// Resolved once, when first seen, so it survives a simulator shutdown.
         var group: String
+        var origin: Origin
+        var name: String
         var startMicros: UInt64
         /// The first and the last known cumulative CPU, seconds.
         var first: Double?
@@ -65,6 +67,8 @@ public struct CPUWindow: Sendable {
     /// Oldest first; the first is the baseline.
     private var checkpoints: [Checkpoint] = []
     private var latestTime: Double?
+    private var latestMicros: UInt64 = 0
+    private var byPID: [Int32: ProcessIdentity] = [:]
 
     public init(windowSeconds: Double, checkpointSeconds: Double = 10) {
         self.windowSeconds = windowSeconds
@@ -91,30 +95,44 @@ public struct CPUWindow: Sendable {
     public mutating func record(_ snapshot: Snapshot) {
         let time = snapshot.time
         latestTime = time
+        latestMicros = UInt64(max(0, snapshot.date.timeIntervalSince1970) * 1e6)
         var devices: [Int32: SimDevice] = [:]
         for device in snapshot.simulators { devices[device.launchd.pid] = device }
 
         // The exited ones are simulator children at their last reading.
         // One lookup per process, the entry mutated in place.
+        var new: [ProcessSample] = []
         for process in [snapshot.processes, snapshot.exited].joined() {
-            let identity = process.identity
-            guard let index = processes.index(forKey: identity) else {
-                processes[identity] = Process(
-                    group: Self.group(of: process, simulators: devices),
-                    startMicros: process.startMicros, first: process.cpuSeconds, last: process.cpuSeconds, seenAt: time
-                )
+            guard let index = processes.index(forKey: process.identity) else {
+                new.append(process)
                 continue
             }
             processes.values[index].seenAt = time
+            // A shell that became `claude` with exec keeps its identity.
+            if processes.values[index].name != process.name {
+                let group = processes.values[index].group
+                processes.values[index].name = process.name
+                processes.values[index].origin = origin(of: process, group: group, simulators: devices)
+            }
             if let cpu = process.cpuSeconds {
                 if processes.values[index].first == nil { processes.values[index].first = cpu }
                 processes.values[index].last = cpu
             }
         }
 
+        // Parents before children: a child takes its origin from its parent.
+        for process in new.sorted(by: { $0.startMicros < $1.startMicros }) {
+            let group = Self.group(of: process, simulators: devices)
+            byPID[process.pid] = process.identity
+            processes[process.identity] = Process(
+                group: group, origin: origin(of: process, group: group, simulators: devices), name: process.name,
+                startMicros: process.startMicros, first: process.cpuSeconds, last: process.cpuSeconds, seenAt: time
+            )
+        }
+
         guard checkpoints.last.map({ time - $0.time >= checkpointSeconds }) ?? true else { return }
         checkpoints.append(Checkpoint(
-            time: time, micros: UInt64(max(0, snapshot.date.timeIntervalSince1970) * 1e6),
+            time: time, micros: latestMicros,
             cpu: processes.compactMapValues(\.last)
         ))
         let start = time - windowSeconds
@@ -126,7 +144,10 @@ public struct CPUWindow: Sendable {
         // A process last seen before the baseline used nothing in the window.
         if dropped, let baseline = checkpoints.first?.time {
             let gone = processes.compactMap { $0.value.seenAt >= baseline ? nil : $0.key }
-            for identity in gone { processes.removeValue(forKey: identity) }
+            for identity in gone {
+                processes.removeValue(forKey: identity)
+                if byPID[identity.pid] == identity { byPID[identity.pid] = nil }
+            }
         }
     }
 
@@ -143,16 +164,18 @@ public struct CPUWindow: Sendable {
         guard covered > 0, let baseline = baseline(windowSeconds: windowSeconds) else { return [] }
         var used: [String: Double] = [:]
         for (identity, process) in processes {
-            guard let last = process.last else { continue }
-            let base = baseline.cpu[identity]
-                ?? (process.startMicros >= baseline.micros ? 0 : process.first ?? last)
-            let delta = last - base
-            if delta > 0 { used[process.group, default: 0] += delta }
+            let seconds = Self.used(process, identity, since: baseline)
+            if seconds > 0 { used[process.group, default: 0] += seconds }
         }
         return used
             .map { Group(name: $0.key, percent: $0.value / covered * 100) }
             .sorted { $0.percent != $1.percent ? $0.percent > $1.percent : $0.name < $1.name }
             .prefix(count).map { $0 }
+    }
+
+    private static func used(_ process: Process, _ identity: ProcessIdentity, since baseline: Checkpoint) -> Double {
+        guard let last = process.last else { return 0 }
+        return last - (baseline.cpu[identity] ?? (process.startMicros >= baseline.micros ? 0 : process.first ?? last))
     }
 
     /// The group of a process: the simulator device it runs in (a child of the
@@ -169,5 +192,36 @@ public struct CPUWindow: Sendable {
             return String(bundle.dropLast(4))
         }
         return process.name
+    }
+
+    /// A process that used CPU in a window.
+    struct Usage {
+        var identity: ProcessIdentity
+        var name: String
+        var group: String
+        var origin: Origin
+        var seconds: Double
+        var ageSeconds: Double
+        /// 0 for a process of the latest snapshot.
+        var unseenSeconds: Double
+    }
+
+    func usages(windowSeconds: Double) -> [Usage] {
+        guard let latestTime, let baseline = baseline(windowSeconds: windowSeconds) else { return [] }
+        return processes.compactMap { identity, process in
+            let seconds = Self.used(process, identity, since: baseline)
+            guard seconds > 0 else { return nil }
+            return Usage(
+                identity: identity, name: process.name, group: process.group, origin: process.origin, seconds: seconds,
+                ageSeconds: max(0, Double(latestMicros) - Double(process.startMicros)) / 1e6,
+                unseenSeconds: latestTime - process.seenAt
+            )
+        }
+    }
+
+    func group(of identity: ProcessIdentity) -> String? { processes[identity]?.group }
+
+    func origin(ofParent pid: Int32, startedBefore micros: UInt64) -> Origin? {
+        byPID[pid].flatMap { $0.startMicros <= micros ? processes[$0]?.origin : nil }
     }
 }

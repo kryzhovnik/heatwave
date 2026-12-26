@@ -18,6 +18,8 @@ final class AppModel {
     var notificationsDenied = false
     /// The steward section shows its details.
     var stewardExpanded = false
+    /// By problem key, looked up when its notification is posted.
+    var backgrounds: [String: ProblemBackground] = [:]
 
     /// The buttons of the steward section.
     enum StewardCommand: Sendable {

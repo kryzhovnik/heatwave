@@ -25,7 +25,8 @@ public struct Problem: Equatable, Sendable, Identifiable {
     public var detail: String
     /// What the user can do about it, when the button alone does not say it.
     public var advice: String?
-    /// The process the problem is about (heavy), the top CPU process or simulator (heat), or the
+    /// The process the problem is about (heavy), the cause, for a
+    /// session its `claude` (heat), or the
     /// newest process of a crash loop with the CPU of the whole loop (loop).
     public var culprit: Culprit?
     /// Nil when there is nothing the user can do (the culprit is not their process).
@@ -61,10 +62,13 @@ public struct Problem: Equatable, Sendable, Identifiable {
     public struct Culprit: Equatable, Sendable {
         public var identity: ProcessIdentity
         public var name: String
-        /// Percent of one core at the latest reading.
+        /// Percent of one core: at the latest reading, for heat while it ran.
         public var cpuPercent: Double
+        /// What the session `identity` runs; nil when the culprit is no session.
+        public var command: ProcessIdentity?
 
-        public init(identity: ProcessIdentity, name: String, cpuPercent: Double) {
+        public init(identity: ProcessIdentity, name: String, cpuPercent: Double, command: ProcessIdentity? = nil) {
+            self.command = command
             self.identity = identity
             self.name = name
             self.cpuPercent = cpuPercent

@@ -30,7 +30,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let steward = self?.steward else { return }
                 Task { await steward.leaveAlone(decision: decision) }
             },
-            sessionName: { [weak self] problem in await self?.steward?.sessionName(of: problem) },
+            background: { [weak self] problem in
+                let background = await self?.steward?.background(of: problem)
+                self?.model.backgrounds[problem.key] = background
+                return background
+            },
             openMenu: { [weak self] in self?.statusItemController?.showPopoverWhenPlaced() },
             perform: { [model] action in model.perform(action) }
         )

@@ -6,20 +6,20 @@ public enum Rules {
     ///
     /// - `userID`: the user's uid; only their processes get a Kill action.
     public static func evaluate(
-        history: ProcessHistory, config: Config, now: Double, userID: UInt32
+        history: ProcessHistory, window: CPUWindow, config: Config, now: Double, userID: UInt32
     ) -> [Problem] {
         var phases = PhaseCost()
-        return evaluate(history: history, config: config, now: now, userID: userID, phases: &phases)
+        return evaluate(history: history, window: window, config: config, now: now, userID: userID, phases: &phases)
     }
 
     /// The same, adding each rule's thread CPU time to `phases`.
     public static func evaluate(
-        history: ProcessHistory, config: Config, now: Double, userID: UInt32, phases: inout PhaseCost
+        history: ProcessHistory, window: CPUWindow, config: Config, now: Double, userID: UInt32, phases: inout PhaseCost
     ) -> [Problem] {
         guard let latest = history.latest else { return [] }
         let ignored = Set(config.ignoreProcesses)
         var problems: [Problem] = []
-        if let heat = phases.measure(.heat, { heat(latest, config: config, ignored: ignored, userID: userID) }) { problems.append(heat) }
+        if let heat = phases.measure(.heat, { heat(latest, window: window, config: config, ignored: ignored, userID: userID) }) { problems.append(heat) }
         problems += phases.measure(.heavy) {
             heavy(history, latest: latest, config: config, ignored: ignored, now: now, userID: userID)
         }
@@ -29,10 +29,12 @@ public enum Rules {
 
     // MARK: - Rule 1: heat
 
-    /// `fair` is a warning, `serious` and `critical` are critical. The problem names
-    /// what uses the most CPU in the latest snapshot: a process, or a simulator with
-    /// everything in it, because one of its many processes tells the user nothing.
-    static func heat(_ snapshot: Snapshot, config: Config, ignored: Set<String>, userID: UInt32) -> Problem? {
+    /// `fair` is a warning, `serious` and `critical` are critical. The problem names what
+    /// used the most CPU over the last `heat.minutes`, not the busiest process of one
+    /// sample: heat builds up over minutes, and a test run is many processes.
+    static func heat(
+        _ snapshot: Snapshot, window: CPUWindow, config: Config, ignored: Set<String>, userID: UInt32
+    ) -> Problem? {
         let level = snapshot.thermal.level
         guard level > .normal else { return nil }
         let title = switch snapshot.thermal {
@@ -40,37 +42,85 @@ public enum Rules {
         case .serious: "Mac is hot and slowed down"
         case .critical: "Mac is overheating"
         }
-        guard let load = topLoad(snapshot, ignored: ignored, userID: userID) else {
-            return Problem(key: "heat", kind: .heat, level: level, title: title, detail: "")
+        func problem(_ detail: String, advice: String? = nil, culprit: Problem.Culprit? = nil, action: Problem.Action? = nil) -> Problem {
+            Problem(key: "heat", kind: .heat, level: level, title: title, detail: detail, advice: advice, culprit: culprit, action: action)
         }
-        guard load.culprit.cpuPercent >= config.heavy.cpuPercent else {
-            return Problem(
-                key: "heat", kind: .heat, level: level, title: title,
-                detail: "Nothing stands out: the busiest is \(load.culprit.name), \(percent(load.culprit.cpuPercent)) CPU",
-                advice: "No single process to stop. The menu shows the top ones."
-            )
+        let seconds = config.heat.minutes * 60
+        guard window.coveredSeconds(windowSeconds: seconds) >= min(config.heat.warmupSeconds, seconds) else {
+            // A notification is posted once: wait until it can name the cause.
+            return level == .critical ? problem("Heatwave has just started: the menu shows the cause within a minute.") : nil
         }
-        let started = Date(timeIntervalSince1970: Double(load.culprit.identity.startMicros) / 1e6)
-        let age = FindingRules.span(max(0, snapshot.date.timeIntervalSince(started)) / 60)
-        let mostly = load.busiestInSimulator.map { " (mostly \($0))" } ?? ""
-        let advice = switch load.action {
-        case .stop: "Not needed? Shut it down. A fresh simulator calms down in a few minutes."
-        case .kill, .quit: "Kill it only if you do not need it."
-        case nil where load.holdsSessions: "Claude sessions run in it, so Heatwave does not offer to kill it."
-        case nil: "A system process: Heatwave cannot stop it, wait until it finishes."
+        let loads = window.loads(windowSeconds: seconds, excluding: ignored.union([Heatwave.name]))
+        guard let load = loads.first else { return problem("") }
+        let standsOut = load.percent >= config.heat.cpuPercent
+            || (load.sharePercent >= config.heat.sharePercent && load.main.percent >= config.heat.cpuPercent)
+        guard standsOut else {
+            let largest = loads.prefix(3).map { load in
+                let name = if case .session = load.source { "\(load.main.busiestName) (Claude session)" } else { load.name }
+                return "\(name) \(percent(load.percent))"
+            }
+            return problem("No single cause. Most CPU over \(FindingRules.span(config.heat.minutes)): \(largest.joined(separator: ", "))")
         }
-        return Problem(
-            key: "heat", kind: .heat, level: level, title: title,
-            detail: "\(load.culprit.name): \(percent(load.culprit.cpuPercent)) CPU\(mostly), started \(age) ago",
-            advice: advice, culprit: load.culprit, action: load.action
-        )
+        let found = cause(load, snapshot, config: config, userID: userID)
+        return problem(found.detail, advice: found.advice, culprit: found.culprit, action: found.action)
     }
 
-    private struct Load {
-        var culprit: Problem.Culprit
-        var busiestInSimulator: String?
-        var holdsSessions = false
+    private static func cause(
+        _ load: CPULoad, _ snapshot: Snapshot, config: Config, userID: UInt32
+    ) -> (detail: String, advice: String, culprit: Problem.Culprit, action: Problem.Action?) {
+        let main = load.main
+        let busiest = snapshot.processes.first { $0.identity == main.busiest }
+        var name = load.name
+        var identity = main.busiest
+        var command: ProcessIdentity?
+        var facts = "\(percent(main.percent)) CPU"
         var action: Problem.Action?
+        let advice: String
+        switch load.source {
+        case let .simulator(launchd):
+            name += " simulator"
+            identity = launchd
+            facts += " (mostly \(main.busiestName))"
+            action = snapshot.simulators.first { $0.launchd == launchd }.map { .stop(.simulator($0)) }
+            advice = "Not needed? Shut it down. A fresh simulator calms down in a few minutes."
+        case let .session(claude):
+            identity = claude
+            advice = "A Claude session started it: only that session knows if it is still needed."
+            if main.cpuSeconds >= load.cpuSeconds * config.heat.sharePercent / 100 {
+                name = main.busiestName
+                command = main.command
+            } else {
+                // Many short commands: none of them is the cause alone.
+                facts = "\(percent(load.percent)) CPU over \(FindingRules.span(config.heat.minutes)) (mostly \(main.busiestName))"
+                return (
+                    "\(name): \(facts)", advice,
+                    .init(identity: identity, name: name, cpuPercent: load.percent), nil
+                )
+            }
+        case .app:
+            if main.busiestName != name { facts += " (mostly \(main.busiestName))" }
+            if let busiest, main.busiestPercent >= config.heat.cpuPercent {
+                action = killAction(busiest, snapshot, userID: userID)
+            }
+            advice = if let busiest, holdsSessions(busiest, snapshot) {
+                "Claude sessions run in it, so Heatwave does not offer to kill it."
+            } else if let busiest, isPartOfMacOS(busiest) || busiest.uid != userID {
+                "A system process: Heatwave does not stop it, wait until it finishes."
+            } else if action == nil {
+                "Close it if you do not need it."
+            } else {
+                "Kill it only if you do not need it."
+            }
+        }
+        if main.runningCount > 1 { facts += ", \(main.runningCount) processes" }
+        let culprit = Problem.Culprit(identity: identity, name: name, cpuPercent: main.percent, command: command)
+        if let ended = main.endedSecondsAgo {
+            return (
+                "\(name): \(facts), ended \(FindingRules.span(ended / 60)) ago",
+                "It has ended: the Mac cools down by itself.", culprit, nil
+            )
+        }
+        return ("\(name): \(facts), running \(FindingRules.span(main.ranSeconds / 60))", advice, culprit, action)
     }
 
     /// To kill a terminal ends every Claude session in it.
@@ -79,43 +129,14 @@ public enum Rules {
     }
 
     private static func killAction(_ process: ProcessSample, _ snapshot: Snapshot, userID: UInt32) -> Problem.Action? {
-        guard process.uid == userID, !holdsSessions(process, snapshot) else { return nil }
+        guard process.uid == userID, !isPartOfMacOS(process), !holdsSessions(process, snapshot) else { return nil }
         return .kill(process.identity, name: process.name)
     }
 
-    private static func topLoad(_ snapshot: Snapshot, ignored: Set<String>, userID: UInt32) -> Load? {
-        func busiest(_ processes: [ProcessSample]) -> ProcessSample? {
-            processes.max { $0.cpuPercent! < $1.cpuPercent! }
-        }
-        // Heatwave is the busiest process for a moment when it starts.
-        let read = snapshot.processes.filter {
-            $0.cpuPercent != nil && !ignored.contains($0.name) && $0.name != Heatwave.name
-        }
-        var inSimulators: Set<ProcessIdentity> = []
-        var loads: [Load] = []
-        if !snapshot.simulators.isEmpty {
-            let tree = FindingRules.Tree(snapshot.processes)
-            for device in snapshot.simulators {
-                guard let root = snapshot.processes.first(where: { $0.identity == device.launchd }) else { continue }
-                let members = Set(tree.descendants(of: root).map(\.identity))
-                inSimulators.formUnion(members)
-                let parts = read.filter { members.contains($0.identity) }
-                loads.append(Load(
-                    culprit: .init(
-                        identity: device.launchd, name: "\(device.displayName) simulator",
-                        cpuPercent: parts.reduce(0) { $0 + $1.cpuPercent! }
-                    ),
-                    busiestInSimulator: busiest(parts)?.name, action: .stop(.simulator(device))
-                ))
-            }
-        }
-        if let top = busiest(read.filter { !inSimulators.contains($0.identity) }) {
-            loads.append(Load(
-                culprit: .init(identity: top.identity, name: top.name, cpuPercent: top.cpuPercent!),
-                holdsSessions: holdsSessions(top, snapshot), action: killAction(top, snapshot, userID: userID)
-            ))
-        }
-        return loads.max { $0.culprit.cpuPercent < $1.culprit.cpuPercent }
+    /// Services such as `ctkd` run as the user, but macOS starts them again and other
+    /// programs need them. Not `/usr/bin`: those are commands that somebody started.
+    private static func isPartOfMacOS(_ process: ProcessSample) -> Bool {
+        ["/System/Library/", "/usr/libexec/", "/usr/sbin/", "/sbin/"].contains { process.path?.hasPrefix($0) == true }
     }
 
     // MARK: - Rule 2: heavy process

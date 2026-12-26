@@ -27,7 +27,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     /// The steward's notices on screen, by identifier.
     private var notices: [String: StewardNotice] = [:]
     private let leaveAlone: @MainActor (_ decision: String) -> Void
-    private let sessionName: @MainActor (Problem) async -> String?
+    private let background: @MainActor (Problem) async -> ProblemBackground?
     private let openMenu: @MainActor () -> Void
     /// Debug (`--leave-alone`): the same for the steward's second button.
     private var leaveAloneOnPost: String?
@@ -38,14 +38,14 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     init(
         pressOnPost: String? = nil, leaveAloneOnPost: String? = nil,
         leaveAlone: @escaping @MainActor (_ decision: String) -> Void = { _ in },
-        sessionName: @escaping @MainActor (Problem) async -> String? = { _ in nil },
+        background: @escaping @MainActor (Problem) async -> ProblemBackground? = { _ in nil },
         openMenu: @escaping @MainActor () -> Void = {},
         perform: @escaping @MainActor (Problem.Action) -> Void
     ) {
         self.pressOnPost = pressOnPost
         self.leaveAloneOnPost = leaveAloneOnPost
         self.leaveAlone = leaveAlone
-        self.sessionName = sessionName
+        self.background = background
         self.openMenu = openMenu
         self.perform = perform
     }
@@ -98,7 +98,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         }
         for problem in effects.post {
             actions[problem.key] = problem.action
-            buttons[problem.key] = problem.notification.button
+            buttons[problem.key] = problem.notification().button
         }
         let categoriesChanged = registerCategories()
         guard !effects.post.isEmpty else { return }
@@ -107,10 +107,10 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
             // that needs a new one.
             if categoriesChanged { _ = await center.notificationCategories() }
             for problem in effects.post {
-                let session = await sessionName(problem)
+                let background = await background(problem)
                 // The steward can take seconds to answer; the problem may be over by now.
                 guard notifier.activeKeys.contains(problem.key) else { continue }
-                await post(problem.notification(startedBySession: session))
+                await post(problem.notification(background))
             }
         }
     }

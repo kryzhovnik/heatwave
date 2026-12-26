@@ -30,6 +30,16 @@ public struct HeavyQueue: Codable, Sendable, Equatable {
             self.owner = owner
             self.usualSeconds = usualSeconds
         }
+
+        func expectation(lateFactor: Double) -> String? {
+            guard let usualSeconds else { return nil }
+            let usual = FindingRules.span(usualSeconds / 60)
+            if seconds > usualSeconds * lateFactor {
+                return "It usually takes \(usual): ask the session to check it."
+            }
+            let left = usualSeconds - seconds
+            return left >= 60 ? "Usually ends in about \(FindingRules.span(left / 60)). Nothing to do." : "Usually ends within a minute or so. Nothing to do."
+        }
     }
 
     public var pool: String
@@ -117,8 +127,17 @@ public struct HeavyQueue: Codable, Sendable, Equatable {
 
     /// The command without the checkout it runs in: `…/bin/heavy --when-free bin/rails test`.
     static func key(pool: String, command: String) -> String {
-        let words = command.split(separator: " ").drop { $0.hasSuffix("bin/heavy") || $0 == "--when-free" }
-        return pool + "|" + words.joined(separator: " ")
+        pool + "|" + bareCommand(command)
+    }
+
+    private static func bareCommand(_ command: String) -> String {
+        command.split(separator: " ").drop { $0.hasSuffix("bin/heavy") || $0 == "--when-free" }.joined(separator: " ")
+    }
+
+    /// For a notification, where a long command would hide the lines after it.
+    static func shortCommand(_ command: String) -> String {
+        let text = FindingRules.clean(bareCommand(command))
+        return text.count > 60 ? text.prefix(60) + "…" : text
     }
 
     /// Assembles a pool from what the readers saw. `heavies`: the running `heavy` processes.

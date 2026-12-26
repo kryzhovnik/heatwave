@@ -162,14 +162,36 @@ public actor Steward {
         live!.engine.pause()
     }
 
-    public func sessionName(of problem: Problem) -> String? {
-        guard let live, let latest else { return nil }
-        let owner: ProcessOwner? = if case let .stop(.simulator(device)) = problem.action {
-            live.facts.simulators.use(of: device).owner
-        } else {
-            problem.culprit.flatMap { live.facts.owners.owners[$0.identity] }
+    public func background(of problem: Problem) -> ProblemBackground? {
+        guard live != nil, let latest else { return nil }
+        var found = ProblemBackground(culprit: problem.culprit, session: sessionName(of: problem, in: latest))
+        guard let command = problem.culprit?.command,
+              let process = latest.processes.first(where: { $0.identity == command }) else { return found }
+        // The last check can be older than the command.
+        refresh(latest)
+        let parents = Dictionary(latest.processes.map { ($0.pid, $0.ppid) }, uniquingKeysWith: { first, _ in first })
+        let above = Set(sequence(first: process.ppid) { parents[$0] }.prefix { $0 > 1 }.prefix(40))
+        let job = live!.input!.queues.flatMap(\.running).first { above.contains($0.pid) }
+        var details = live!.input!.details[command]
+        if details?.isSessionShell == true {
+            let children = latest.processes.filter { $0.ppid == command.pid }
+            details = children.count == 1 ? live!.input!.details[children[0].identity] : nil
         }
-        switch live.facts.sessions.state(of: owner, running: Set(latest.processes.map(\.identity))) {
+        if let text = job?.command ?? details?.command {
+            let place = (job?.directory ?? details?.directory).map { " in " + FindingRules.clean(($0 as NSString).lastPathComponent) }
+            found.command = HeavyQueue.shortCommand(text) + (place ?? "")
+        }
+        found.expectation = job.flatMap { $0.expectation(lateFactor: config.lateFactor) }
+        return found
+    }
+
+    private func sessionName(of problem: Problem, in snapshot: Snapshot) -> String? {
+        let owner: ProcessOwner? = if case let .stop(.simulator(device)) = problem.action {
+            live!.facts.simulators.use(of: device).owner
+        } else {
+            problem.culprit.flatMap { live!.facts.owners.owners[$0.identity] }
+        }
+        switch live!.facts.sessions.state(of: owner, running: Set(snapshot.processes.map(\.identity))) {
         case let .session(session): return FindingRules.clean(session.name)
         case .ended(SessionBook.unnamedEnded): return SessionBook.unnamedEnded
         case let .ended(name): return FindingRules.clean(name) + " (ended)"

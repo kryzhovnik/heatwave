@@ -167,7 +167,7 @@ var phases = PhaseCost()
     }
     let snapshot = collector.tick()
     let problems = Rules.evaluate(
-        history: collector.history, config: store.config, now: snapshot.time, userID: userID, phases: &phases
+        history: collector.history, window: collector.cpuWindow, config: store.config, now: snapshot.time, userID: userID, phases: &phases
     )
     return (snapshot, problems)
 }
