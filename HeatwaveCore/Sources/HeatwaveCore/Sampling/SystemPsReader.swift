@@ -15,10 +15,13 @@ public struct SystemPsReader: PsReader {
 
     public func read(users: Set<UInt32>) throws -> [PsRow] {
         guard !users.isEmpty else { return [] }
-        let output = try Command.run("/bin/ps", ["-o", "pid=,ppid=,rss=,time=", "-u", users.sorted().map(String.init).joined(separator: ",")])
+        let output = try Command.run("/bin/ps", ["-o", "pid=,ppid=,rss=,time=", "-u", users.sorted().map(Self.user).joined(separator: ",")])
         guard output.status == 0 else { throw Failure(description: "/bin/ps exited with status \(output.status)") }
         return Self.parse(String(decoding: output.data, as: UTF8.self))
     }
+
+    /// ps refuses the number of `nobody` (-2), and with it the whole list.
+    static func user(_ id: UInt32) -> String { id == UInt32(bitPattern: -2) ? "nobody" : String(id) }
 
     /// Parses ps output. Lines that do not parse are skipped.
     public static func parse(_ text: String) -> [PsRow] {

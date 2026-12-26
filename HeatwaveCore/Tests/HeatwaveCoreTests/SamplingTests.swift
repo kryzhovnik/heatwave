@@ -561,3 +561,9 @@ private final class FakeThermal: ThermalReader, @unchecked Sendable {
         #expect(try SystemPsReader().read(users: []).isEmpty)
     }
 }
+
+@Suite struct PsUserTests {
+    @Test func psReadsRootTogetherWithNobody() throws {
+        #expect(try SystemPsReader().read(users: [0, UInt32(bitPattern: -2)]).contains { $0.pid == 1 })
+    }
+}
