@@ -12,6 +12,7 @@ struct StewardView: View {
         let state = model.steward
         VStack(alignment: .leading, spacing: 5) {
             header(state)
+            if model.stewardExpanded { details(state) }
             if let problem = state.problem {
                 note("Steward problem: \(problem)", color: Palette.color(for: .warning))
             }
@@ -24,7 +25,6 @@ struct StewardView: View {
             }
             ForEach(state.questions, id: \.self) { row("Asked: \($0)", "no answer yet") }
             learning(state)
-            if model.stewardExpanded { details(state) }
         }
         .padding(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
     }
@@ -46,7 +46,7 @@ struct StewardView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Show rules and what the steward costs")
+        .help("Show the cost, the rules, and a way to report a missed problem")
     }
 
     /// "Idle · last good run 14:10".
@@ -104,7 +104,6 @@ struct StewardView: View {
                     .disabled(state.isLearning)
                 }
             }
-            button("The Steward Missed This", .reportMiss, help: "Record this moment as a problem the steward should have seen")
         }
     }
 
@@ -119,7 +118,15 @@ struct StewardView: View {
             ForEach(state.leftAlone) { rule in
                 removable(rule.text, button: "Forget", .removeUserRule(rule.id), help: "Let the steward speak about it again")
             }
+            HStack(alignment: .top, spacing: 8) {
+                note("Mac is slow or hot, but the steward is silent?", color: .secondary)
+                Spacer(minLength: 0)
+                button("Report Missed Problem", .reportMiss, help: "Save this moment as a use case, so the steward learns to speak up")
+            }
         }
+        .padding(.leading, 8)
+        .overlay(alignment: .leading) { Rectangle().fill(Palette.separator).frame(width: 2) }
+        .padding(.bottom, 4)
     }
 
     private func removable(_ text: String, button title: String, _ command: AppModel.StewardCommand, help: String) -> some View {

@@ -655,7 +655,7 @@ public actor Steward {
         publish()
     }
 
-    /// "The Steward Missed This" in the menu.
+    /// "Report Missed Problem" in the menu.
     public func reportMiss() {
         guard live != nil, let latest else { return }
         refresh(latest)
