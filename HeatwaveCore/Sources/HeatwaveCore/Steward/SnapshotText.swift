@@ -40,6 +40,10 @@ public struct SessionUse: Codable, Sendable, Equatable, Identifiable {
             SessionUse(id: $0.id, name: $0.name, status: $0.status, memoryBytes: memory[$0.id] ?? 0, resources: resources[$0.id] ?? [])
         }.sorted { ($0.memoryBytes, $1.name) > ($1.memoryBytes, $0.name) }
     }
+
+    func isNotable(minMemoryMB: Double) -> Bool {
+        !resources.isEmpty || Double(memoryBytes) >= minMemoryMB * 1_048_576
+    }
 }
 
 /// The snapshot as the steward reads it; the form of `cases/*.txt`.

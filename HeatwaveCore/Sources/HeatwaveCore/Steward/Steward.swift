@@ -853,7 +853,7 @@ public actor Steward {
         state.lastGoodRun = live.status.lastGoodRun
         state.problem = live.limit?.reason ?? live.problem
         state.costTodayUSD = live.status.cost(on: date)
-        state.uses = live.uses
+        state.uses = live.uses.filter { $0.isNotable(minMemoryMB: config.menuSessionMB) }
         state.questions = live.decisions.filter { $0.isOpenQuestion(now: date, questionMinutes: limits.questionMinutes) }
             .map { "\($0.key): \($0.to ?? "")" }
         state.told = live.decisions.filter { $0.kind == .notify && $0.outcome == nil }.map(Self.notice)

@@ -143,6 +143,8 @@ public struct Config: Equatable, Sendable {
         public var idleCPUPercent: Double = 1
         /// A smaller process without a living session is not worth a wake.
         public var minMemoryMB: Double = 200
+        /// The menu leaves out a smaller session without a server or a simulator.
+        public var menuSessionMB: Double = 500
         /// How long a question stays open without an answer.
         public var questionMinutes: Double = 30
         /// The expected queue wait that makes a joint test run worth suggesting.
@@ -436,6 +438,7 @@ extension Config.Steward: Decodable {
         Number(name: "hung_factor", path: \.hungFactor),
         Number(name: "idle_cpu_percent", path: \.idleCPUPercent),
         Number(name: "min_memory_mb", path: \.minMemoryMB),
+        Number(name: "menu_session_mb", path: \.menuSessionMB),
         Number(name: "question_minutes", path: \.questionMinutes, bounds: [10, 120]),
         Number(name: "joint_run_minutes", path: \.jointRunMinutes, bounds: [3, 30]),
         Number(name: "outcome_hours", path: \.outcomeHours),
@@ -604,6 +607,8 @@ extension Config {
         idle_cpu_percent: 1,
         // A smaller process without a living session is not worth a wake.
         min_memory_mb: 200,
+        // The menu leaves out a smaller session without a server or a simulator.
+        menu_session_mb: 500,
         // How long a question stays open without an answer.
         question_minutes: 30,
         // Expected queue wait that makes a joint test run worth suggesting.

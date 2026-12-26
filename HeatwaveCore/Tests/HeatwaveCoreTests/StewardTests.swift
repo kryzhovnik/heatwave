@@ -559,6 +559,16 @@ let quiet = #"{"asks": [], "notify": null, "journal": []}"#
     }
 }
 
+@Suite struct SessionUseTests {
+    @Test(arguments: [
+        (499, [], false), (500, [], true), (10, ["server :3000"], true), (10, ["simulator"], true),
+    ] as [(UInt64, [String], Bool)])
+    func theMenuShowsLargeSessionsAndThoseWithResources(megabytes: UInt64, resources: [String], shown: Bool) {
+        let use = SessionUse(id: "a", name: "Chat", status: nil, memoryBytes: megabytes * 1_048_576, resources: resources)
+        #expect(use.isNotable(minMemoryMB: 500) == shown)
+    }
+}
+
 @Suite struct StewardProcessTests {
     /// The real pipes, with a shell script in place of Claude Code.
     func launch(_ script: String) -> StewardLaunch {

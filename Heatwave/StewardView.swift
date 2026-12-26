@@ -2,7 +2,7 @@ import HeatwaveCore
 import SwiftUI
 
 /// The menu's steward section: its state and last good run, what each session uses,
-/// open questions, and learning. Only while the steward is on.
+/// open questions, and what waits for the user. Only while the steward is on.
 struct StewardView: View {
     let model: AppModel
 
@@ -20,9 +20,7 @@ struct StewardView: View {
                 note("Notifications are off for Heatwave in System Settings: the steward shows its messages only here", color: Palette.color(for: .warning))
             }
             ForEach(state.told, id: \.identifier) { told($0) }
-            ForEach(state.uses.filter { $0.memoryBytes > 0 }.prefix(Self.sessionCount)) { use in
-                row(use.name, (use.resources + [ByteText.size(use.memoryBytes)]).joined(separator: ", "))
-            }
+            sessions(state)
             ForEach(state.questions, id: \.self) { row("Asked: \($0)", "no answer yet") }
             learning(state)
         }
@@ -80,28 +78,33 @@ struct StewardView: View {
         }
     }
 
-    private func learning(_ state: StewardState) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-                Text("Use cases: \(state.newUseCases) of \(state.useCasesNeeded)")
-                    .font(.system(size: 13))
-                Spacer(minLength: 0)
-                if state.isLearning {
-                    Text("Checking rules…").font(.system(size: 12)).foregroundStyle(.secondary)
-                } else if state.canGeneralize {
-                    button("Generalize", .generalize, help: "Make rules from the use cases; later this starts by itself")
-                }
+    @ViewBuilder private func sessions(_ state: StewardState) -> some View {
+        if !state.uses.isEmpty {
+            Text("Memory by Claude Code session")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            ForEach(state.uses.prefix(Self.sessionCount)) { use in
+                row(use.name, (use.resources + [ByteText.size(use.memoryBytes)]).joined(separator: ", "))
             }
-            if let text = state.tooFewCases { note(text, color: .secondary) }
-            ForEach(state.pending) { rule in
-                VStack(alignment: .leading, spacing: 4) {
-                    note("New scenario: \(rule.text)", color: .primary)
-                    HStack(spacing: 8) {
-                        button("Accept", .accept(rule.id), help: "Use it if every test case still passes")
-                        button("Refuse", .remove(rule.id), help: "Drop it; it is not proposed again")
-                    }
-                    .disabled(state.isLearning)
+        }
+    }
+
+    @ViewBuilder private func learning(_ state: StewardState) -> some View {
+        if state.canGeneralize, !state.isLearning {
+            HStack(spacing: 8) {
+                Text("\(state.newUseCases) use cases to learn from").font(.system(size: 13))
+                Spacer(minLength: 0)
+                button("Generalize", .generalize, help: "Make rules from the use cases; later this starts by itself")
+            }
+        }
+        ForEach(state.pending) { rule in
+            VStack(alignment: .leading, spacing: 4) {
+                note("New scenario: \(rule.text)", color: .primary)
+                HStack(spacing: 8) {
+                    button("Accept", .accept(rule.id), help: "Use it if every test case still passes")
+                    button("Refuse", .remove(rule.id), help: "Drop it; it is not proposed again")
                 }
+                .disabled(state.isLearning)
             }
         }
     }
@@ -109,6 +112,8 @@ struct StewardView: View {
     private func details(_ state: StewardState) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             row("Cost today", String(format: "$%.2f", state.costTodayUSD))
+            row("Use cases", state.isLearning ? "Checking rules…" : "\(state.newUseCases) of \(state.useCasesNeeded)")
+            if let text = state.tooFewCases { note(text, color: .secondary) }
             if let text = state.learningNote { note("Last learning: \(text)", color: .secondary) }
             ForEach(state.learned) { rule in
                 removable(rule.text, button: "Roll Back", .remove(rule.id), help: "From use cases \(rule.cases.joined(separator: ", "))")

@@ -16,6 +16,7 @@ public struct StewardState: Sendable, Equatable {
     /// Why the steward does not work, or what was wrong with its last turn.
     public var problem: String?
     public var costTodayUSD = 0.0
+    /// Only the sessions worth a row in the menu; the steward reads all of them.
     public var uses: [SessionUse] = []
     /// Questions without an answer.
     public var questions: [String] = []
