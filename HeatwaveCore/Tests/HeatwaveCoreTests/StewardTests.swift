@@ -463,6 +463,29 @@ let quiet = #"{"asks": [], "notify": null, "journal": []}"#
         #expect(session.stopped)
     }
 
+    @Test(arguments: [true, false])
+    func theStewardTellsOfAProblemOnlyWhenHeatwaveCouldNot(untold: Bool) async {
+        let harness = Harness()
+        let command = Facts.process(30, "yes")
+        let problem = Problem(
+            key: "heavy:30", kind: .heavy, level: .warning, title: "Heavy process: yes", detail: "",
+            action: .kill(command.identity, name: "yes"), subject: command.identity
+        )
+        for time in [0.0, 2] {
+            await harness.steward.tick(
+                Facts.snapshot([command], at: time), problems: [problem], untoldProblems: untold ? [problem.key] : [], config: harness.config
+            )
+        }
+        let session = harness.runner.sessions[0]
+        session.emit(.started(tools: StewardLaunch.tools))
+        session.emit(.result(.init(text: #"{"asks": [], "notify": {"key": "heavy-30", "text": "Забыт."}, "journal": []}"#)))
+        await harness.settle { !StewardStore(directory: harness.directory).lines(WakeRecord.self, "wakes.jsonl").isEmpty }
+        #expect(session.sent[0].contains("could not tell the user") == untold)
+        #expect(session.sent[0].contains("button: \"Kill yes\"") == untold)
+        #expect(harness.outbox.state?.told.map(\.action) == (untold ? [problem.action] : []))
+        await harness.steward.turnOff()
+    }
+
     @Test func aMalformedAnswerCausesNoActionAndShows() async {
         let harness = Harness()
         _ = await harness.begin(#"I told the user. {"asks": [], "notify": {"key": "left-20", "text": "x"}, "journal": []}"#)

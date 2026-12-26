@@ -96,7 +96,23 @@ import Testing
         return scene
     }
 
+    static func forgottenCommand(untold: Bool) -> Scene {
+        var scene = Scene("21:35", wake: "problem", pressure: .normal, swap: (7.4, 9))
+        scene.input.thermal = .fair
+        scene.sessions([(10, "Course build", "busy"), (11, "Chat prototype", "idle")])
+        let command = scene.process(99349, "yes", started: Scene.date("20:10"), active: scene.input.now)
+        let problem = Problem(
+            key: "heavy:99349", kind: .heavy, level: .warning, title: "Heavy process: yes", detail: "100% CPU for 5 min",
+            action: .kill(command.identity, name: "yes"), subject: command.identity
+        )
+        scene.input.problems = [problem]
+        scene.input.untoldProblems = untold ? [problem.key] : []
+        return scene
+    }
+
     static let scenes: [String: Scene] = [
+        "11-problem-the-user-missed": forgottenCommand(untold: true),
+        "12-problem-the-user-knows": forgottenCommand(untold: false),
         "1-quiet": {
             var scene = Scene("14:10", pressure: .normal, swap: (2.1, 3))
             scene.sessions([(10, "Course build", "busy"), (11, "Chat prototype", "idle")])

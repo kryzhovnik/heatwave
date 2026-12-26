@@ -137,8 +137,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let (samples, sample) = AsyncStream.makeStream(of: StewardSample.self, bufferingPolicy: .bufferingNewest(1))
         Task.detached {
             for await sample in samples {
-                let front = sample.config.enabled ? await MainActor.run { Self.simulatorInFront } : false
-                await steward.tick(sample.snapshot, problems: sample.problems, config: sample.config, simulatorInFront: front)
+                let (front, untold) = sample.config.enabled
+                    ? await MainActor.run { (Self.simulatorInFront, notifications.untold) } : (false, [])
+                await steward.tick(
+                    sample.snapshot, problems: sample.problems, untoldProblems: untold, config: sample.config, simulatorInFront: front
+                )
             }
         }
         return sample

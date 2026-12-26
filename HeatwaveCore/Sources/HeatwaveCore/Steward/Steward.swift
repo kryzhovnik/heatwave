@@ -78,6 +78,7 @@ public actor Steward {
     private var config = Config.Steward()
     private var latest: Snapshot?
     private var problems: [Problem] = []
+    private var untoldProblems: Set<String> = []
     private var tokens = 0
     private var learningRuns = 0
     private var published: StewardState?
@@ -104,7 +105,7 @@ public actor Steward {
 
     /// Call with every sample. `simulatorInFront`: a simulator's window is the front one.
     public func tick(
-        _ snapshot: Snapshot, problems: [Problem], config: Config.Steward, simulatorInFront: Bool = false
+        _ snapshot: Snapshot, problems: [Problem], untoldProblems: Set<String> = [], config: Config.Steward, simulatorInFront: Bool = false
     ) {
         self.config = config
         guard config.enabled else {
@@ -113,6 +114,7 @@ public actor Steward {
         }
         latest = snapshot
         self.problems = problems
+        self.untoldProblems = untoldProblems
         if live == nil {
             do { live = try activate(snapshot.date) } catch {
                 publish(problem: "\(error)")
@@ -245,7 +247,8 @@ public actor Steward {
     // MARK: Facts
 
     private func refresh(_ snapshot: Snapshot) {
-        let input = live!.facts.gather(snapshot, problems: problems, config: config, userID: userID)
+        var input = live!.facts.gather(snapshot, problems: problems, config: config, userID: userID)
+        input.untoldProblems = untoldProblems
         live!.input = input
         live!.findings = FindingRules.evaluate(input, limits: limits)
         live!.uses = SessionUse.all(input, findings: live!.findings)
@@ -614,7 +617,7 @@ public actor Steward {
         }
         // Checked here too, whatever the model decided.
         let obstacle: String? = if live!.userRules.contains(where: { $0.subject == finding.subject }) { "the user wants it left alone" }
-            else if finding.kind == .problem || Self.isSettled(finding, in: live!, limits, kind: .notify) { "the user knows already" }
+            else if finding.userKnows || Self.isSettled(finding, in: live!, limits, kind: .notify) { "the user knows already" }
             else if let target = finding.target, live!.input?.has(target) == false { "it is gone" }
             else { nil }
         if let obstacle {

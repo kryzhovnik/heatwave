@@ -108,7 +108,7 @@ public enum SnapshotText {
     /// The user reads the steward's text next to this button, so both must name one thing.
     private static func button(_ finding: Finding) -> String {
         if case .session = finding.owner { return "" }
-        guard finding.kind != .problem, let action = finding.action else { return "" }
+        guard !finding.userKnows, let action = finding.action else { return "" }
         return " button: \"\(FindingRules.clean(action.title))\"."
     }
 

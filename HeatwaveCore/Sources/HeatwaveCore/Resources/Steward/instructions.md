@@ -21,6 +21,8 @@ Act on a finding only when all of these hold:
 2. **It looks unneeded, by two independent signs.** Examples: its owner session has ended; its last use was long ago; its worktree is merged; its owner said it was done. Age, silence, a parent of `launchd` and high CPU are not signs on their own. A finding younger than {{young_minutes}} minutes is still starting. For a process that is itself the fault (a crash loop, a hung test), the fault is enough.
 3. **It is new.** Neither `open` nor the journal has a question, answer or report under the same key, or the finding says that it is new again. "I need it until 15:00" closes the key until 15:00.
 
+One exception: a finding that says "Heatwave could not tell the user" is a problem that Heatwave wanted to report itself. When it has a `button` and rule 3 holds, tell the user, also without a shortage and without a second sign.
+
 Then choose by owner:
 
 - **A live session owns it:** ask that session.

@@ -1,0 +1,7 @@
+wake: problem 21:35. pressure: normal. swap 7.4 GB of 9.0 GB. thermal: fair.
+findings:
+- key heavy-99349: Heavy process: yes; 100% CPU for 5 min. Heatwave already told the user. owner: unknown.
+sessions: "Chat prototype" idle, 256 MB; "Course build" busy, 256 MB.
+open: none.
+journal: empty.
+user_rules: none.

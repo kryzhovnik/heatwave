@@ -119,10 +119,15 @@ public struct Finding: Codable, Sendable, Equatable {
     public var action: Problem.Action?
     /// Worth a wake of its own.
     public var notable: Bool
+    /// Optional, because older decisions on disk lack it.
+    public var isUntold: Bool?
+
+    var userKnows: Bool { kind == .problem && isUntold != true }
 
     public init(
         key: String, subject: String, kind: Kind, text: String, owner: Owner, memoryBytes: UInt64? = nil,
-        lastUse: Date? = nil, target: Target? = nil, action: Problem.Action? = nil, notable: Bool
+        lastUse: Date? = nil, target: Target? = nil, action: Problem.Action? = nil, notable: Bool,
+        isUntold: Bool? = nil
     ) {
         self.key = key
         self.subject = subject
@@ -134,5 +139,6 @@ public struct Finding: Codable, Sendable, Equatable {
         self.target = target
         self.action = action
         self.notable = notable
+        self.isUntold = isUntold
     }
 }

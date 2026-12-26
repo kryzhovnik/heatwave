@@ -20,6 +20,7 @@ public struct FactInput: Sendable {
     public var queues: [HeavyQueue] = []
     /// Problems of Heatwave's own rules.
     public var problems: [Problem] = []
+    public var untoldProblems: Set<String> = []
 
     public var bootDate: Date?
 
@@ -214,10 +215,13 @@ public enum FindingRules {
         input.problems.filter { $0.kind != .heat }.map { problem in
             let identity = problem.subject ?? problem.culprit?.identity
             let owner = input.sessions.state(of: identity.flatMap { input.owners[$0] }, running: running)
+            let isUntold = input.untoldProblems.contains(problem.key)
+            let age = identity.map { ", running \(span(input.awake.seconds(from: date($0), to: input.now) / 60))" } ?? ""
             return Finding(
                 key: "\(problem.kind.rawValue)-\(identity?.pid ?? 0)", subject: problem.title, kind: .problem,
-                text: "\(clean(problem.title)); \(clean(problem.detail)). Heatwave already told the user.",
-                owner: owner, target: identity.map { .process($0) }, action: problem.action, notable: true
+                text: "\(clean(problem.title)); \(clean(problem.detail))"
+                    + (isUntold ? "\(age). Heatwave could not tell the user: its notifications are off." : ". Heatwave already told the user."),
+                owner: owner, target: identity.map { .process($0) }, action: problem.action, notable: true, isUntold: isUntold
             )
         }
     }

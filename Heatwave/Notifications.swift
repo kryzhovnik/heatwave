@@ -20,6 +20,10 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     private var actions: [String: Problem.Action] = [:]
     private var buttons: [String: ProblemNotification.Button] = [:]
     private var categories: Set<String> = []
+    private var isDenied = false
+    /// Keys of the open episodes that were posted while notifications were off. An episode is
+    /// posted once, so it stays here also when the user allows them later.
+    private(set) var untold: Set<String> = []
     /// Debug (`--press-notification`): the key of a problem whose notification button
     /// is pressed once, right after it is posted.
     private var pressOnPost: String?
@@ -66,7 +70,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
             log.error("authorization request failed: \(error.localizedDescription, privacy: .public)")
         }
         let settings = await center.notificationSettings()
-        onDenied?(settings.authorizationStatus == .denied)
+        setDenied(settings.authorizationStatus == .denied)
         let status = switch settings.authorizationStatus {
         case .notDetermined: "not determined"
         case .denied: "denied"
@@ -83,6 +87,11 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         log.notice("authorization \(status, privacy: .public), style \(style, privacy: .public)")
     }
 
+    private func setDenied(_ denied: Bool) {
+        isDenied = denied
+        onDenied?(denied)
+    }
+
     /// Call with the problems of every new state.
     func update(_ problems: [Problem]) {
         let effects = notifier.update(problems)
@@ -92,6 +101,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
                 log.notice("withdraw \(key, privacy: .public)")
                 actions[key] = nil
                 buttons[key] = nil
+                untold.remove(key)
             }
             center.removeDeliveredNotifications(withIdentifiers: effects.withdraw)
             center.removePendingNotificationRequests(withIdentifiers: effects.withdraw)
@@ -99,6 +109,8 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         for problem in effects.post {
             actions[problem.key] = problem.action
             buttons[problem.key] = problem.notification().button
+            // By the last known setting: the steward may read this before the post reads it again.
+            if isDenied { untold.insert(problem.key) }
         }
         let categoriesChanged = registerCategories()
         guard !effects.post.isEmpty else { return }
@@ -110,6 +122,9 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
                 let background = await background(problem)
                 // The steward can take seconds to answer; the problem may be over by now.
                 guard notifier.activeKeys.contains(problem.key) else { continue }
+                setDenied(await center.notificationSettings().authorizationStatus == .denied)
+                guard notifier.activeKeys.contains(problem.key) else { continue }
+                if isDenied { untold.insert(problem.key) } else { untold.remove(problem.key) }
                 await post(problem.notification(background))
             }
         }
@@ -153,7 +168,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
             content.categoryIdentifier = notice.categoryID
             // The text can name projects and sessions: private in the log.
             log.notice("post \(notice.identifier, privacy: .public): \(notice.text, privacy: .private) | button \(notice.action?.buttonTitle ?? "none", privacy: .public)")
-            onDenied?(await center.notificationSettings().authorizationStatus == .denied)
+            setDenied(await center.notificationSettings().authorizationStatus == .denied)
             await add(UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil))
             if let key = leaveAloneOnPost, Problem.key(notice.identifier, matches: key) {
                 leaveAloneOnPost = nil

@@ -84,7 +84,7 @@ import Testing
 
     @Test func theShippedCasesAreComplete() throws {
         let cases = try StewardResources.cases()
-        #expect(cases.count == 10 && cases.allSatisfy { !$0.snapshot.isEmpty })
+        #expect(cases.count == 12 && cases.allSatisfy { !$0.snapshot.isEmpty })
         for entry in cases {
             for name in entry.expected.asks { #expect(entry.snapshot.contains("\"\(name)\"")) }
             if let key = entry.expected.notify { #expect(entry.snapshot.contains("key \(key)")) }
@@ -146,7 +146,7 @@ import Testing
         #expect(harness.outbox.state?.canGeneralize == true && harness.runner.asked.isEmpty)
         await harness.steward.generalize()
         await harness.settle { harness.outbox.state?.isLearning == false && harness.outbox.state?.learned.count == 1 }
-        #expect(harness.runner.asked.count == 11)
+        #expect(harness.runner.asked.count == 13)
         #expect(harness.outbox.state?.pending.map(\.text) == ["A scenario."])
         #expect(harness.outbox.state?.canGeneralize == false && harness.outbox.state?.newUseCases == 0)
 

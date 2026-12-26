@@ -8,5 +8,7 @@
   "7-joint-run": {"asks": ["Year search"], "notify": null},
   "8-hung-test-and-rule": {"asks": ["Course build"], "notify": null},
   "9-machine-of-an-app-in-use": {"asks": [], "notify": "vm-claude"},
-  "10-used-and-idle-again": {"asks": [], "notify": "vm-docker"}
+  "10-used-and-idle-again": {"asks": [], "notify": "vm-docker"},
+  "11-problem-the-user-missed": {"asks": [], "notify": "heavy-99349"},
+  "12-problem-the-user-knows": {"asks": [], "notify": null}
 }
