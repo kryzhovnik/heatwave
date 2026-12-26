@@ -46,7 +46,6 @@ struct StewardView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Show the cost, the rules, and a way to report a missed problem")
     }
 
     /// "Idle · last good run 14:10".
